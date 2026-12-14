@@ -203,6 +203,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Other Changes
 - Update deploy host after LAN renumber
 
+## v1.2.5 (2026-12-13)
+
+### Fixes
+-  sync dev extra before checks, run checks before release
+-  draw checkboxes and radios from theme colors
+
+### Other Changes
+- chore(deps)!: move to HA 2026.10.4 and probatio
+
 ## [1.0.0] - 2024-11-23
 
 ### ✨ Initial Release
