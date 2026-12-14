@@ -424,3 +424,25 @@ describe('ScheduleRow', () => {
     });
   });
 });
+
+describe('ScheduleRow enable toggle under a dark color-scheme', () => {
+  afterEach(() => {
+    document.documentElement.style.colorScheme = '';
+  });
+
+  it('draws the unchecked toggle from the card background', async () => {
+    document.documentElement.style.colorScheme = 'dark';
+    const el = await fixture<ScheduleRow>(
+      html`<abode-schedule-row
+        .schedule=${createMockSchedule({ enabled: false })}
+        .canEdit=${true}
+      ></abode-schedule-row>`,
+    );
+    await elementUpdated(el);
+
+    const input = el.shadowRoot!.querySelector<HTMLInputElement>('.enable-toggle input')!;
+    const style = getComputedStyle(input);
+    expect(style.appearance).to.equal('none');
+    expect(style.backgroundColor).to.equal('rgb(255, 255, 255)');
+  });
+});

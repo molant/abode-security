@@ -2,6 +2,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { AbodeSchedule, ScheduleCreateInput } from './types';
 import './day-chip-picker';
+import { themedFormControls } from './form-controls';
 
 /**
  * A single schedule row in view or edit mode.
@@ -28,6 +29,8 @@ export class ScheduleRow extends LitElement {
   @state() private _saving = false;
 
   static styles = css`
+    ${themedFormControls}
+
     :host {
       display: block;
     }
@@ -222,10 +225,6 @@ export class ScheduleRow extends LitElement {
       align-items: center;
       gap: 6px;
       font-size: 13px;
-      cursor: pointer;
-    }
-
-    .enable-toggle input[type='checkbox'] {
       cursor: pointer;
     }
   `;
