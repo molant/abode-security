@@ -84,8 +84,11 @@ jobs:
         #
         # Current entries:
         #   CVE-2026-112390..112406, CVE-2026-112891..112900, CVE-2026-96638,
-        #   CVE-2026-96640, CVE-2026-96778, GHSA-78g4-xqwv-q3g8,
-        #   PYSEC-2026-4326..4343 — pillow 12.3.0 (HA pins; fix 13.0.0, HA 2026.11.0)
+        #   CVE-2026-96640, CVE-2026-96778, CVE-2026-128066, CVE-2026-128067,
+        #   GHSA-78g4-xqwv-q3g8, PYSEC-2026-4326..4343, PYSEC-2026-4363
+        #     — pillow 12.3.0 (HA pins; fix 13.0.0, HA 2026.11.0)
+        #   PYSEC-2026-4403, PYSEC-2026-4405, PYSEC-2026-4406 — orjson 3.11.9
+        #     (HA pins; no fixed release, 3.13.0 still affected)
         #
         # `--python 3.14` is load-bearing: pip-audit resolves the requirement
         # set in a throwaway venv, and on a default (older) interpreter that
@@ -113,6 +116,8 @@ jobs:
             --ignore-vuln CVE-2026-96638 \
             --ignore-vuln CVE-2026-96640 \
             --ignore-vuln CVE-2026-96778 \
+            --ignore-vuln CVE-2026-128066 \
+            --ignore-vuln CVE-2026-128067 \
             --ignore-vuln GHSA-78g4-xqwv-q3g8 \
             --ignore-vuln PYSEC-2026-4326 \
             --ignore-vuln PYSEC-2026-4327 \
@@ -131,7 +136,11 @@ jobs:
             --ignore-vuln PYSEC-2026-4340 \
             --ignore-vuln PYSEC-2026-4341 \
             --ignore-vuln PYSEC-2026-4342 \
-            --ignore-vuln PYSEC-2026-4343
+            --ignore-vuln PYSEC-2026-4343 \
+            --ignore-vuln PYSEC-2026-4363 \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406
 
   npm-audit-frontend:
     name: npm audit (frontend)
