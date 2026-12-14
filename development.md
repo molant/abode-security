@@ -385,7 +385,8 @@ Closes #123
 ```
 
 ### Pre-commit Hooks
-Located at `.githooks/pre-commit`. Automatically runs (via `uv run`):
+Located at `.githooks/pre-commit`. Syncs the dev extra with
+`uv sync --locked --extra dev`, then runs (via `uv run`):
 - `ruff check` and `ruff format` (linting)
 - `mypy` and `pyright` (type checking)
 - `pytest` (tests)
@@ -420,7 +421,8 @@ Validates HACS manifest, strings, icons.
 **All Python checks**:
 ```bash
 ./scripts/check.sh
-# or, individually:
+# or, individually (`uv run` does not sync the dev extra, so sync first):
+uv sync --locked --extra dev
 uv run ruff check . && uv run ruff format --check .
 uv run mypy custom_components/abode_security/
 uv run pyright custom_components/abode_security/

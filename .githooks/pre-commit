@@ -13,11 +13,11 @@ fi
 # Set PYTHONPATH to include vendored libraries and integration
 export PYTHONPATH="$(cd "$(dirname "$0")/../custom_components" && pwd):$PYTHONPATH"
 
-# Lint with ruff. All tools run via `uv run` so the hook, scripts/check.sh,
-# and CI share a single dependency source (pyproject.toml [project.optional-
-# dependencies].dev resolved via uv.lock). Previously the hook used
-# `python3 -m`, which resolved against the user's system site-packages and
-# could drift from .venv whenever pyproject.toml changed.
+# All tools run via `uv run` so the hook, scripts/check.sh and CI share one
+# dependency source. Sync the dev extra first; see scripts/check.sh.
+uv sync --locked --extra dev --quiet
+
+# Lint with ruff
 echo "Linting with ruff..."
 uv run ruff check custom_components/abode_security tests conftest.py
 uv run ruff format --check custom_components/abode_security tests conftest.py

@@ -52,13 +52,8 @@
 ```bash
 ./scripts/check.sh
 ```
-Or individually:
-```bash
-uv run ruff check . && uv run ruff format --check .
-uv run mypy custom_components/abode_security/
-uv run pyright custom_components/abode_security/
-uv run pytest tests/
-```
+To run the checks one at a time, see "Running CI Checks Locally" in
+[`development.md`](../../development.md#running-ci-checks-locally).
 
 **Frontend build**:
 ```bash

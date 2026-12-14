@@ -22,6 +22,10 @@ echo ""
 # Set PYTHONPATH to include vendored libraries and integration
 export PYTHONPATH="$PROJECT_ROOT/custom_components:$PYTHONPATH"
 
+# `uv run` syncs only the default dependencies, so without this the dev extra
+# (homeassistant, mypy, pyright) stays at whatever versions the last sync left.
+uv sync --locked --extra dev --quiet
+
 # Lint with ruff
 echo "Linting with ruff..."
 uv run ruff check custom_components/abode_security tests conftest.py
