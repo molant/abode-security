@@ -2206,3 +2206,79 @@ describe('ActionEditor', () => {
     });
   });
 });
+
+describe('ActionEditor form controls under a dark color-scheme', () => {
+  afterEach(() => {
+    document.documentElement.style.colorScheme = '';
+  });
+
+  it('draws unchecked checkboxes and radios from the card background', async () => {
+    // HA sets color-scheme: dark in dark mode even when the theme keeps cards
+    // light; native controls would then paint unchecked boxes black.
+    document.documentElement.style.colorScheme = 'dark';
+    const sensors = createMockSensors();
+    const el = await fixture<ActionEditor>(html`
+      <abode-action-editor .hass=${createMockHass()}></abode-action-editor>
+    `);
+    await setState(el, {
+      _sensors: sensors,
+      _alarms: createMockAlarms(),
+      _loading: false,
+      _expandedCategories: new Set(Object.keys(sensors)),
+    } as Partial<ActionEditor>);
+
+    const unchecked = [
+      ...el.shadowRoot!.querySelectorAll<HTMLInputElement>(
+        'input[type="checkbox"], input[type="radio"]',
+      ),
+    ].filter((input) => !input.checked && !input.indeterminate);
+    expect(unchecked.map((i) => i.type)).to.include.members(['checkbox', 'radio']);
+    for (const input of unchecked) {
+      const style = getComputedStyle(input);
+      expect(style.appearance).to.equal('none');
+      expect(style.backgroundColor).to.equal('rgb(255, 255, 255)');
+    }
+  });
+
+  it("fills checked controls with HA's checkbox fill, which keeps 3:1 under a white mark", async () => {
+    const el = await fixture<ActionEditor>(html`
+      <abode-action-editor .hass=${createMockHass()}></abode-action-editor>
+    `);
+    await setState(el, {
+      _sensors: createMockSensors(),
+      _alarms: createMockAlarms(),
+      _loading: false,
+    } as Partial<ActionEditor>);
+
+    const input = el.shadowRoot!.querySelector<HTMLInputElement>('.checkbox-group input')!;
+    input.checked = true;
+    expect(getComputedStyle(input).backgroundColor).to.equal('rgb(0, 154, 199)');
+  });
+
+  it('marks a partially selected category with a bar, distinct from the checkmark', async () => {
+    const sensors = createMockSensors();
+    const [category] = Object.keys(sensors);
+    const el = await fixture<ActionEditor>(html`
+      <abode-action-editor .hass=${createMockHass()}></abode-action-editor>
+    `);
+    await setState(el, {
+      _sensors: sensors,
+      _alarms: createMockAlarms(),
+      _loading: false,
+      _selectedSensors: [sensors[category]![0]!.entity_id],
+    } as Partial<ActionEditor>);
+
+    const header = el.shadowRoot!.querySelector<HTMLInputElement>('.category-header input')!;
+    expect(header.indeterminate).to.equal(true);
+    const mark = () => getComputedStyle(header, '::before');
+    expect(mark().transform).to.equal('matrix(1, 0, 0, 1, 0, 0)');
+    expect(mark().clipPath).to.match(/^inset\(/);
+
+    header.indeterminate = false;
+    header.checked = true;
+    expect(mark().clipPath).to.match(/^polygon\(/);
+
+    header.checked = false;
+    expect(mark().transform).to.equal('matrix(0, 0, 0, 0, 0, 0)');
+  });
+});

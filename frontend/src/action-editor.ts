@@ -11,6 +11,7 @@ import type {
 import { MODES, getEntityState, isUnavailableState } from './types';
 import { fetchSensors, fetchAlarms, createAction, updateAction, wsErrorMessage } from './api';
 import './abode-modal';
+import { themedFormControls } from './form-controls';
 
 // "Toggle membership of `value` in a string array" — pure, no `this` access,
 // so it lives at module scope rather than as a static method. Returns a new
@@ -172,6 +173,8 @@ export class ActionEditor extends LitElement {
   private _abort: AbortController | null = null;
 
   static styles = css`
+    ${themedFormControls}
+
     :host {
       display: block;
     }
@@ -233,8 +236,6 @@ export class ActionEditor extends LitElement {
     .checkbox-group input[type='checkbox'] {
       width: 18px;
       height: 18px;
-      cursor: pointer;
-      accent-color: var(--primary-color, #03a9f4);
     }
 
     .delay-control {
@@ -309,12 +310,6 @@ export class ActionEditor extends LitElement {
       flex: 1;
     }
 
-    .category-header input[type='checkbox'] {
-      width: 16px;
-      height: 16px;
-      accent-color: var(--primary-color, #03a9f4);
-    }
-
     .disclosure {
       display: inline-flex;
       align-items: center;
@@ -360,7 +355,6 @@ export class ActionEditor extends LitElement {
     .category-items input[type='checkbox'] {
       width: 14px;
       height: 14px;
-      accent-color: var(--primary-color, #03a9f4);
     }
 
     .category-items .entity-area {
@@ -541,12 +535,6 @@ export class ActionEditor extends LitElement {
       gap: 8px;
       font-weight: normal;
       cursor: pointer;
-    }
-
-    .alarm-list input[type='radio'] {
-      width: 16px;
-      height: 16px;
-      accent-color: var(--primary-color, #03a9f4);
     }
 
     /* Footer button styles — applied to <button slot="footer"> inside <abode-modal>.
