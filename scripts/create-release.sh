@@ -221,6 +221,13 @@ if [[ ! $REPLY =~ ^[Yy]$ ]]; then
     exit 1
 fi
 
+# Run the quality gates before any file is touched: the bump commit's
+# pre-commit hook runs them too, and a failure there leaves a half-done release.
+if ! ./scripts/check.sh; then
+    log_error "Quality checks failed. Fix them before releasing."
+    exit 1
+fi
+
 # ============================================================================
 # 6. UPDATE FILES
 # ============================================================================
