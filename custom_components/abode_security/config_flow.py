@@ -7,6 +7,7 @@ from http import HTTPStatus
 from typing import Any, cast
 
 import probatio as vol
+from aiohttp import CookieJar
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
     ConfigEntry,
@@ -41,6 +42,7 @@ from .const import (
     DOMAIN,
     LOGGER,
 )
+from .cookie_store import CookieStore
 
 CONF_MFA = "mfa_code"
 
@@ -64,6 +66,24 @@ class AbodeFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
         self._password: str | None = None
         self._polling: bool = False
         self._username: str | None = None
+        self._cookie_jar: CookieJar | None = None
+        self._cookie_username: str | None = None
+
+    async def _async_cookie_jar(self) -> CookieJar:
+        """Keep uncommitted flow cookies in memory, including across MFA steps."""
+        assert self._username is not None
+        if self._cookie_jar is None or self._cookie_username != self._username:
+            self._cookie_username = self._username
+            if (
+                self.source == SOURCE_REAUTH
+                and self._username == self._get_reauth_entry().data[CONF_USERNAME]
+            ):
+                self._cookie_jar = await CookieStore(
+                    self.hass, self._username
+                ).async_load()
+            else:
+                self._cookie_jar = CookieJar()
+        return self._cookie_jar
 
     async def _async_abode_login(self, step_id: str) -> ConfigFlowResult:
         """Handle login with Abode."""
@@ -74,7 +94,14 @@ class AbodeFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
         abode = None
 
         try:
-            abode = Abode(self._username, self._password, False, False, False)
+            abode = Abode(
+                self._username,
+                self._password,
+                False,
+                False,
+                False,
+                cookie_jar=await self._async_cookie_jar(),
+            )
             # Initialize and login - handle both real client and mocked client
             result = abode._async_initialize()
             if hasattr(result, "__await__"):
@@ -132,7 +159,14 @@ class AbodeFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
         abode = None
         try:
             # Create instance to access login method for passing MFA code
-            abode = Abode(self._username, self._password, False, False, False)
+            abode = Abode(
+                self._username,
+                self._password,
+                False,
+                False,
+                False,
+                cookie_jar=await self._async_cookie_jar(),
+            )
             # Handle both real client and mocked client
             result = abode._async_initialize()
             if hasattr(result, "__await__"):
@@ -165,6 +199,9 @@ class AbodeFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
             # Force username stability on reauth: a different login means a
             # different account, which would orphan the existing entry.
             self._abort_if_unique_id_mismatch(reason="reauth_wrong_account")
+            await CookieStore(self.hass, cast(str, self._username)).async_save(
+                await self._async_cookie_jar()
+            )
             # Use data_updates so existing keys (e.g. CONF_POLLING) survive.
             return self.async_update_reload_and_abort(
                 self._get_reauth_entry(),
@@ -172,6 +209,9 @@ class AbodeFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
             )
 
         self._abort_if_unique_id_configured()
+        await CookieStore(self.hass, cast(str, self._username)).async_save(
+            await self._async_cookie_jar()
+        )
         return self.async_create_entry(
             title=cast(str, self._username),
             data={

@@ -19,6 +19,11 @@ These changes are deliberate and must not be reverted by a sync:
 - `cli.py`, `__main__.py` removed — no command-line interface in HA-integration context.
 - `keyring`-based credential persistence removed — HA owns config storage.
 - Synchronous HTTP (`requests`) replaced with `aiohttp.ClientSession`.
+- Authentication cookies and the device UUID are persisted per account in
+  Home Assistant's private storage and removed with the config entry.
+  Sessions are recreated on failures rather than on a fixed timer.
+- A 401 response refreshes authentication and retries the rejected request once;
+  concurrent requests share the refresh.
 - `lomond` WebSocket transport replaced with `aiohttp.ClientWebSocketResponse` (issue #61, Phase 3). SocketIO daemon thread folded into the HA event loop.
 - `devices/binary_sensor.py` status mapping (issue #210):
   - `BinarySensor.is_reporting` added. Upstream has no per-device liveness

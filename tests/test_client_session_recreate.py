@@ -17,6 +17,7 @@ Covers the fixes for issue #3 (recreate path) and issue #14 (cleanup path):
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
@@ -59,7 +60,7 @@ class _ControllableRequest:
 
 
 def _build_client() -> Client:
-    """Build a Client without triggering network or session monitor task."""
+    """Build a Client without triggering network."""
     client = Client(username="user@example.com", password="hunter2")
     client._initialized = True
     client._token = "fake-token"
@@ -120,6 +121,20 @@ class TestRecreateSessionStubsTCPConnector:
             "expected _recreate_session to construct (the patched) "
             "TCPConnector at least once per recreate"
         )
+
+
+async def test_old_session_is_not_recreated_without_a_failure():
+    client = _build_client()
+    client._session_created_time = datetime(2000, 1, 1, tzinfo=UTC).replace(tzinfo=None)
+    client._session = MagicMock()
+    release = asyncio.Event()
+    release.set()
+    client._session.get.return_value = _ControllableRequest(asyncio.Event(), release)
+
+    with patch.object(client, "_recreate_session", new=AsyncMock()) as recreate:
+        await client._send_request("get", "/some/path")
+
+    recreate.assert_not_awaited()
 
 
 class TestSessionRecreateDrainsInFlightRequests:

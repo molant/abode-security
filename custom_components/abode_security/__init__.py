@@ -112,7 +112,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     # Import using relative imports (proper pattern for production code)
-    from . import abode
     from .abode.client import Client as Abode
     from .abode.exceptions import (
         AuthenticationException as AbodeAuthenticationException,
@@ -121,6 +120,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from .abode.exceptions import (
         RateLimitException as AbodeRateLimitException,
     )
+    from .cookie_store import CookieStore
     from .models import AbodeSystem  # Avoid circular import
 
     username = entry.data[CONF_USERNAME]
@@ -129,9 +129,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     polling_interval = entry.data.get(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL)
     enable_events = entry.data.get(CONF_ENABLE_EVENTS, DEFAULT_ENABLE_EVENTS)
     retry_count = entry.data.get(CONF_RETRY_COUNT, DEFAULT_RETRY_COUNT)
-
-    # Configure abode library to use config directory for storing data
-    abode.config.paths.override(user_data=Path(hass.config.path("Abode")))
 
     # For previous config entries where unique_id is None
     if entry.unique_id is None:
@@ -142,7 +139,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     abode_client = None
     try:
         # Create client with native async support
-        abode_client = Abode(username, password, False, False, False)
+        abode_client = Abode(
+            username,
+            password,
+            False,
+            False,
+            False,
+            cookie_store=CookieStore(hass, username),
+        )
 
         # Initialize async session and perform login + device/automation fetch
         await abode_client._async_initialize()
@@ -451,6 +455,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     the teardown is safe there too — logout() returns early without a token.
     """
     await _async_teardown_runtime(hass, getattr(entry, "runtime_data", None))
+    from .cookie_store import CookieStore
+
+    await CookieStore(hass, entry.data[CONF_USERNAME]).async_remove()
 
 
 async def async_setup_hass_events(hass: HomeAssistant, entry: ConfigEntry) -> None:
