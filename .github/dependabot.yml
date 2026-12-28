@@ -47,6 +47,12 @@ updates:
       # file if you use the wildcard here.
       - dependency-name: "pyturbojpeg"
         versions: [">=2.0"]
+      # Transitive via home-assistant-bluetooth, which leaves it unpinned.
+      # pytest-homeassistant-custom-component patches
+      # `habluetooth.util.recover_adapter`, which 10.0 removed, so every test
+      # using its fixtures errors. Revisit when the HA pin moves past it.
+      - dependency-name: "habluetooth"
+        versions: [">=10"]
     groups:
       dev-deps:
         patterns:
