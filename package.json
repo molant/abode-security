@@ -29,6 +29,6 @@
   "homepage": "https://github.com/molant/abode-security#readme",
   "devDependencies": {
     "@playwright/test": "^1.65.2",
-    "axios": "^1.22.0"
+    "axios": "^1.23.0"
   }
 }
