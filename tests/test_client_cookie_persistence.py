@@ -189,19 +189,20 @@ async def test_recreation_keeps_cookies(hass):
 
 async def test_cookie_expiry_and_scope_survive_storage(hass):
     jar = CookieJar()
+    origin = URL("https://my.goabode.com/")
     cookie = SimpleCookie()
     cookie["remember"] = "value"
     cookie["remember"]["max-age"] = "3600"
     cookie["remember"]["secure"] = True
     cookie["remember"]["path"] = "/"
-    jar.update_cookies(cookie, URL(urls.BASE))
+    jar.update_cookies(cookie, origin)
     expiration = next(iter(jar._expirations.values()))
 
     store = CookieStore(hass, "first@example.com")
     await store.async_save(jar)
     restored = await CookieStore(hass, "first@example.com").async_load()
 
-    assert restored.filter_cookies(URL(urls.BASE))["remember"].value == "value"
+    assert restored.filter_cookies(origin)["remember"].value == "value"
     assert not restored.filter_cookies(URL("http://my.goabode.com/"))
     assert not restored.filter_cookies(URL("https://sub.my.goabode.com/"))
     assert abs(next(iter(restored._expirations.values())) - expiration) < 1
