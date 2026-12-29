@@ -130,6 +130,13 @@ The frontend panel (`frontend/src/abode-panel.ts`) currently implements Actions 
       `test_deferred_listener_retry_does_not_resurrect_after_shutdown` already
       pins it, and the retry comment depends on that.)
 
+- [ ] Run the multi-account Phase 2 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the steps are in
+      `multi-account/phase-2-runtime-split.md` under "Manual Verification
+      with MCP Tools". They are the only end-to-end check that existing
+      schedules survive the move to per-account storage and that the legacy
+      file is never written.
+
 ## Documentation
 
 - [ ] Add API documentation for frontend components
