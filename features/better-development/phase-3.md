@@ -179,7 +179,7 @@ _LOGGER.info(f"Using Abode API base URL: {BASE}")
 
 4. **Restart containers**:
 ```bash
-docker-compose restart
+docker compose restart
 ```
 
 ### 3.6 Create test script (optional)
@@ -242,8 +242,8 @@ Run:
 ## Troubleshooting
 
 **Integration still connects to production**:
-- Restart containers: `docker-compose restart`
-- Rebuild: `docker-compose up --build`
+- Restart containers: `docker compose restart`
+- Rebuild: `docker compose up --build`
 - Check env var: `docker exec abode-dev-ha env | grep ABODE`
 - Check urls.py was modified correctly
 

@@ -6,7 +6,7 @@ FastAPI-based mock server for Abode API endpoints used by the Home Assistant int
 
 ### With Docker Compose (recommended)
 ```bash
-docker-compose up mock-abode
+docker compose up mock-abode
 ```
 
 ### Standalone

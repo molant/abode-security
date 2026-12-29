@@ -60,7 +60,7 @@ sio = socketio.AsyncServer(
 )
 
 # Load fixtures from existing test fixtures.
-# In Docker, docker-compose mounts `./tests/fixtures` at
+# In Docker, docker compose mounts `./tests/fixtures` at
 # `/app/fixtures` (== `Path(__file__).parent / "fixtures"`).
 # Outside Docker (local dev / CI alternatives), the volume mount is absent
 # and the fixtures live next to this file's parent directory, at

@@ -86,7 +86,7 @@ export default defineConfig({
 
   /* Start dev server before tests (optional - can start manually) */
   webServer: {
-    command: 'docker-compose up',
+    command: 'docker compose up',
     url: 'http://localhost:8123',
     timeout: 120 * 1000,
     reuseExistingServer: !process.env.CI,
@@ -99,7 +99,7 @@ export default defineConfig({
 **Key settings**:
 - `testDir`: E2E tests in `tests/e2e/`
 - `baseURL`: Home Assistant at localhost:8123
-- `webServer`: Automatically starts docker-compose before tests
+- `webServer`: Automatically starts docker compose before tests
 - `reuseExistingServer`: Reuses running server (faster for local dev)
 - `trace/screenshot/video`: Debugging aids for failures
 
@@ -181,7 +181,7 @@ export async function resetMockServer() {
     console.error('Failed to reset mock server:', error.message);
     throw new Error(
       `Mock server not responding at ${MOCK_API_URL}. ` +
-      'Ensure docker-compose is running.'
+      'Ensure docker compose is running.'
     );
   }
 }
@@ -331,15 +331,15 @@ echo "Abode Security E2E Test Runner"
 echo "========================================="
 echo ""
 
-# Check if docker-compose is installed
-if ! command -v docker-compose &> /dev/null; then
-    echo "Error: docker-compose not found"
+# Check if docker compose is installed
+if ! command -v docker compose &> /dev/null; then
+    echo "Error: docker compose not found"
     exit 1
 fi
 
 # Start services
 echo "Starting services (HA + Mock Server)..."
-docker-compose up -d
+docker compose up -d
 
 # Wait for Home Assistant to be ready
 echo "Waiting for Home Assistant to start..."
@@ -350,7 +350,7 @@ while ! curl -f http://localhost:8123 > /dev/null 2>&1; do
     ELAPSED=$((ELAPSED + 2))
     if [ $ELAPSED -ge $MAX_WAIT ]; then
         echo "Error: Home Assistant failed to start within ${MAX_WAIT}s"
-        docker-compose logs homeassistant
+        docker compose logs homeassistant
         exit 1
     fi
     echo -n "."
@@ -379,7 +379,7 @@ TEST_EXIT_CODE=$?
 # Cleanup (optional - comment out to leave running for debugging)
 # echo ""
 # echo "Stopping services..."
-# docker-compose down
+# docker compose down
 
 echo ""
 if [ $TEST_EXIT_CODE -eq 0 ]; then
@@ -388,7 +388,7 @@ else
     echo "❌ Tests failed (exit code: $TEST_EXIT_CODE)"
     echo ""
     echo "To debug:"
-    echo "  - View logs: docker-compose logs"
+    echo "  - View logs: docker compose logs"
     echo "  - Run UI mode: npm run test:e2e:ui"
     echo "  - View report: npm run test:e2e:report"
 fi
@@ -411,7 +411,7 @@ chmod +x scripts/test-e2e.sh
 **Option 2: Manual**:
 ```bash
 # Start services
-docker-compose up -d
+docker compose up -d
 
 # Wait for HA to be ready
 sleep 30
@@ -422,7 +422,7 @@ npm run test:e2e
 
 **Option 3: UI Mode (recommended for development)**:
 ```bash
-docker-compose up -d
+docker compose up -d
 npm run test:e2e:ui
 ```
 
@@ -467,8 +467,8 @@ Add:
 ## Troubleshooting
 
 **HA not responding**:
-- Check containers: `docker-compose ps`
-- Check logs: `docker-compose logs homeassistant`
+- Check containers: `docker compose ps`
+- Check logs: `docker compose logs homeassistant`
 - Increase wait timeout in test-e2e.sh
 
 **Tests can't find panel**:

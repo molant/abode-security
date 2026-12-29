@@ -379,7 +379,7 @@ FastAPI-based mock server for Abode API endpoints used by the Home Assistant int
 
 ### With Docker Compose (recommended)
 ```bash
-docker-compose up mock-abode
+docker compose up mock-abode
 ```
 
 ### Standalone
@@ -469,7 +469,7 @@ curl -X POST http://localhost:8000/api/test/reset
 
 **Build and start**:
 ```bash
-docker-compose up --build mock-abode
+docker compose up --build mock-abode
 ```
 
 **Verify it's running**:

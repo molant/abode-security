@@ -191,10 +191,10 @@ def mock_server(mock_server_url: str) -> Generator[str]:
     except requests.RequestException:
         pass
 
-    # Start mock server using docker-compose
+    # Start mock server using docker compose
     print("\n🚀 Starting mock Abode server...")
     subprocess.run(
-        ["docker-compose", "up", "-d", "mock-abode"],
+        ["docker compose", "up", "-d", "mock-abode"],
         check=True,
         capture_output=True,
     )
@@ -222,7 +222,7 @@ def mock_server(mock_server_url: str) -> Generator[str]:
     # Cleanup: Stop mock server
     print("\n🛑 Stopping mock Abode server...")
     subprocess.run(
-        ["docker-compose", "down", "mock-abode"],
+        ["docker compose", "down", "mock-abode"],
         check=False,
         capture_output=True,
     )

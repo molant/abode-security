@@ -128,7 +128,7 @@ Empty dashboard - we'll add the Abode panel in Phase 5.
 set -e
 
 echo "Starting Abode Security dev environment..."
-docker-compose up --build
+docker compose up --build
 ```
 
 **Make executable**:
@@ -197,12 +197,12 @@ Look for:
 
 **HA won't start**:
 - Check Docker is running: `docker ps`
-- Check logs: `docker-compose logs homeassistant`
+- Check logs: `docker compose logs homeassistant`
 - Verify port 8123 isn't in use: `lsof -i :8123`
 
 **File changes not triggering reload**:
-- Check volume mount in docker-compose.yml
-- Restart containers: `docker-compose restart`
+- Check volume mount in docker compose.yml
+- Restart containers: `docker compose restart`
 
 **Can't access config/.storage/ files**:
 - Start HA once, let it create the files

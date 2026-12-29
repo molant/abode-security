@@ -53,7 +53,7 @@ jobs:
 
       - name: Build and start mock Abode server
         # The conftest `mock_server` fixture detects an already-running server
-        # at MOCK_SERVER_URL and skips its own docker-compose call, so we
+        # at MOCK_SERVER_URL and skips its own docker compose call, so we
         # manage container lifecycle here for clearer failure attribution.
         run: docker compose up -d --build mock-abode
 

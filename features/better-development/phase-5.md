@@ -359,7 +359,7 @@ await hass.components.frontend.async_register_built_in_panel(
 
 **Restart HA**:
 ```bash
-docker-compose restart homeassistant
+docker compose restart homeassistant
 ```
 
 **Or reload integration** (if supported):
@@ -460,7 +460,7 @@ frontend/*.log
 
 **Panel not appearing in sidebar**:
 - Check `__init__.py` panel registration code
-- Restart HA: `docker-compose restart homeassistant`
+- Restart HA: `docker compose restart homeassistant`
 - Check HA logs for registration errors
 
 **Build errors**:

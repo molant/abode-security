@@ -60,7 +60,7 @@ All contributions must include tests:
 uv run pytest
 
 # Integration tests (requires mock server)
-docker-compose up -d mock-abode
+docker compose up -d mock-abode
 uv run pytest -m integration
 
 # E2E tests (requires full environment)
