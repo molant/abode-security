@@ -10,6 +10,7 @@ ATTRIBUTION = "Data provided by goabode.com"
 # Top-level hass.data key, outside hass.data[DOMAIN], so clearing the shared
 # runtime cannot reset it.
 DATA_FRONTEND_REGISTERED = f"{DOMAIN}_frontend_registered"
+DATA_FRONTEND_LOCK = f"{DOMAIN}_frontend_lock"
 
 # Configuration keys
 CONF_POLLING = "polling"
