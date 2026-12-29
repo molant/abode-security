@@ -13,6 +13,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.abode_security import DOMAIN
 from custom_components.abode_security.const import CONF_POLLING
+from custom_components.abode_security.scheduling.store import SchedulesStore
 from custom_components.abode_security.shared_runtime import (
     DATA_SHARED,
     MigrationsStore,
@@ -33,6 +34,15 @@ def install_shared_runtime(
     )
     hass.data[DATA_SHARED] = shared
     return shared
+
+
+def make_schedules_store(
+    hass: HomeAssistant,
+    entry_id: str = "test-entry",
+    migrations: MigrationsStore | None = None,
+) -> SchedulesStore:
+    """Build one account's SchedulesStore, by default with a fresh marker."""
+    return SchedulesStore(hass, entry_id, migrations or MigrationsStore(hass))
 
 
 def install_loaded_entry(

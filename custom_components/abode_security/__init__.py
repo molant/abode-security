@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
@@ -21,6 +21,7 @@ from homeassistant.const import (
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
@@ -29,10 +30,12 @@ from .const import (
     DATA_FRONTEND_REGISTERED,
     DOMAIN,
     LOGGER,
+    STORAGE_VERSION_SCHEDULES,
 )
 from .helpers import setup_options
 from .services import setup_services
 from .shared_runtime import (
+    SharedRuntime,
     _async_teardown_step,
     _teardown_step,
     async_acquire_shared,
@@ -258,31 +261,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     loop = asyncio.get_event_loop()
     abode_client.events.set_event_loop(loop)
 
-    from .scheduling.clock import HAClock
-    from .scheduling.manager import ScheduleManager
-    from .scheduling.mode_changer import HAModeChanger
-    from .scheduling.scheduler import HAScheduleClock
-    from .scheduling.store import SchedulesStore
-
     shared = await async_acquire_shared(hass, entry)
+    forwarding_started = False
+    try:
+        await _async_build_schedule_stack(hass, entry, abode_system, shared)
+        forwarding_started = True
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        await _async_finish_entry_setup(hass, entry, shared)
+    except BaseException:
+        # HA never calls async_unload_entry for an entry whose setup raised, so
+        # without this a retry loop leaks a client session and pins the shared
+        # runtime.  Platforms go first so no entity is left on a dead client.
+        # Dropping runtime_data makes a later async_remove_entry a no-op.
+        if forwarding_started:
+            await _async_teardown_step(
+                "platform unload",
+                hass.config_entries.async_unload_platforms(entry, PLATFORMS),
+            )
+        await _async_teardown_runtime(hass, abode_system, entry.entry_id)
+        del entry.runtime_data
+        raise
+    return True
 
-    abode_system.clock = HAClock(hass)
-    abode_system.schedule_clock = HAScheduleClock(hass)
-    abode_system.mode_changer = HAModeChanger(hass)
 
-    schedule_store = SchedulesStore(hass)
-    schedule_manager = ScheduleManager(
-        hass,
-        schedule_store,
-        abode_system.clock,
-        abode_system.schedule_clock,
-        abode_system.mode_changer,
-    )
-    abode_system.schedule_manager = schedule_manager
-    await schedule_manager.async_setup()
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
+async def _async_finish_entry_setup(
+    hass: HomeAssistant, entry: ConfigEntry, shared: SharedRuntime
+) -> None:
+    """Audit actions, enable entities, and wire events and the panel."""
     # Flag any stored action wired to an alarm Abode won't let us trigger, so
     # it surfaces as a repair issue now rather than as a silent failure during
     # the incident the action was meant to escalate. Must run *after* the
@@ -300,7 +305,34 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await _async_register_frontend(hass)
 
-    return True
+
+async def _async_build_schedule_stack(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    abode_system: AbodeSystem,
+    shared: SharedRuntime,
+) -> None:
+    """Build and start the account's schedule manager and its clocks."""
+    from .scheduling.clock import HAClock
+    from .scheduling.manager import ScheduleManager
+    from .scheduling.mode_changer import HAModeChanger
+    from .scheduling.scheduler import HAScheduleClock
+    from .scheduling.store import SchedulesStore
+
+    abode_system.clock = HAClock(hass)
+    abode_system.schedule_clock = HAScheduleClock(hass)
+    abode_system.mode_changer = HAModeChanger(hass)
+
+    schedule_store = SchedulesStore(hass, entry.entry_id, shared.migrations)
+    schedule_manager = ScheduleManager(
+        hass,
+        schedule_store,
+        abode_system.clock,
+        abode_system.schedule_clock,
+        abode_system.mode_changer,
+    )
+    abode_system.schedule_manager = schedule_manager
+    await schedule_manager.async_setup()
 
 
 async def _async_teardown_runtime(
@@ -367,7 +399,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Tear down anything a failed unload left running.
+    """Tear down anything a failed unload left running, then delete the schedules.
 
     FAILED_UNLOAD is not recoverable, so async_unload_entry is never called
     again for the entry and removal is its only exit short of a restart.  The
@@ -377,9 +409,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     SocketIO stream running alongside the new ones.
 
     runtime_data is absent when the entry unloaded cleanly before removal (HA
-    deletes it on the success branch), which makes this a no-op; it is present
-    but half-initialised when setup failed past the point that assigns it, and
-    the teardown is safe there too — logout() returns early without a token.
+    deletes it on the success branch) and when setup failed (the failed-setup
+    branch tears down and deletes it), which makes this a no-op.
     """
     await _async_teardown_runtime(
         hass, getattr(entry, "runtime_data", None), entry.entry_id
@@ -387,6 +418,16 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     from .cookie_store import CookieStore
 
     await CookieStore(hass, entry.data[CONF_USERNAME]).async_remove()
+    # Only this account's file; the legacy shared file is never touched.
+    from .scheduling.repair import async_clear_corrupt_issue
+    from .scheduling.store import schedules_storage_key
+
+    schedules: Store[Any] = Store(
+        hass, STORAGE_VERSION_SCHEDULES, schedules_storage_key(entry.entry_id)
+    )
+    await _async_teardown_step("schedules store removal", schedules.async_remove())
+    # No later load of this entry's store would ever clear it.
+    async_clear_corrupt_issue(hass, entry.entry_id)
 
 
 async def async_setup_hass_events(hass: HomeAssistant, entry: ConfigEntry) -> None:
