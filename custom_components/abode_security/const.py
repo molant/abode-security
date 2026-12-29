@@ -7,6 +7,10 @@ LOGGER = logging.getLogger(__package__)
 DOMAIN = "abode_security"
 ATTRIBUTION = "Data provided by goabode.com"
 
+# Top-level hass.data key, outside hass.data[DOMAIN], so clearing the shared
+# runtime cannot reset it.
+DATA_FRONTEND_REGISTERED = f"{DOMAIN}_frontend_registered"
+
 # Configuration keys
 CONF_POLLING = "polling"
 CONF_POLLING_INTERVAL = "polling_interval"

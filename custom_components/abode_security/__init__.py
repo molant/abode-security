@@ -31,6 +31,7 @@ from . import snapshot
 from .const import (
     CONF_POLLING,
     CONF_SNAPSHOT_RETENTION_DAYS,
+    DATA_FRONTEND_REGISTERED,
     DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
     LOGGER,
@@ -88,6 +89,58 @@ PLATFORMS = [
     Platform.SENSOR,
     Platform.SWITCH,
 ]
+
+
+async def _async_register_frontend(hass: HomeAssistant) -> None:
+    """Register the sidebar panel and its static route once per process.
+
+    Runs from entry setup rather than async_setup because the manifest declares
+    no dependency on http/frontend. The panel is never removed on unload.
+    """
+    if hass.data.get(DATA_FRONTEND_REGISTERED):
+        return
+
+    # Note: This may fail in test environments where http/frontend aren't available
+    try:
+        from homeassistant.components.http.server import StaticPathConfig
+
+        panel_url = "/abode_security_panel"
+
+        # Register static path for panel JavaScript
+        await hass.http.async_register_static_paths(
+            [
+                StaticPathConfig(
+                    url_path=panel_url,
+                    path=str(Path(__file__).parent / "www"),
+                    cache_headers=False,  # Disable caching during development
+                )
+            ]
+        )
+
+        # Local import: tests patch it at its source module.
+        from homeassistant.components.frontend import async_register_built_in_panel
+
+        async_register_built_in_panel(
+            hass,
+            "custom",
+            sidebar_title="Abode",
+            sidebar_icon="mdi:shield-home",
+            frontend_url_path="abode_security",
+            config={
+                "_panel_custom": {
+                    "name": "abode-configuration-panel",
+                    "module_url": f"{panel_url}/abode-security-panel.js",
+                }
+            },
+            require_admin=False,
+        )
+        LOGGER.debug("Registered Abode frontend panel")
+    except Exception as ex:
+        # Panel registration is optional - don't fail setup if it fails
+        LOGGER.warning("Could not register frontend panel: %s", ex)
+        return
+
+    hass.data[DATA_FRONTEND_REGISTERED] = True
 
 
 async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
@@ -258,45 +311,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # setup_abode_events is synchronous - just call it directly
     setup_abode_events(hass, entry)
 
-    # Register frontend panel for configuration
-    # Note: This may fail in test environments where http/frontend aren't available
-    try:
-        from homeassistant.components.http.server import StaticPathConfig
-
-        panel_url = "/abode_security_panel"
-
-        # Register static path for panel JavaScript
-        await hass.http.async_register_static_paths(
-            [
-                StaticPathConfig(
-                    url_path=panel_url,
-                    path=str(Path(__file__).parent / "www"),
-                    cache_headers=False,  # Disable caching during development
-                )
-            ]
-        )
-
-        # Register the panel in sidebar
-        from homeassistant.components.frontend import async_register_built_in_panel
-
-        async_register_built_in_panel(
-            hass,
-            "custom",
-            sidebar_title="Abode",
-            sidebar_icon="mdi:shield-home",
-            frontend_url_path="abode_security",
-            config={
-                "_panel_custom": {
-                    "name": "abode-configuration-panel",
-                    "module_url": f"{panel_url}/abode-security-panel.js",
-                }
-            },
-            require_admin=False,
-        )
-        LOGGER.debug("Registered Abode frontend panel")
-    except Exception as ex:
-        # Panel registration is optional - don't fail setup if it fails
-        LOGGER.warning("Could not register frontend panel: %s", ex)
+    await _async_register_frontend(hass)
 
     async def _purge_callback(now: datetime) -> None:
         retention = int(
