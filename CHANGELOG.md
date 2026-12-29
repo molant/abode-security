@@ -212,6 +212,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Other Changes
 - chore(deps)!: move to HA 2026.10.4 and probatio
 
+## v1.2.6 (2026-12-29)
+
+### Fixes
+-  register device classes at import time (fixes #323)
+
 ## [1.0.0] - 2024-11-23
 
 ### ✨ Initial Release
