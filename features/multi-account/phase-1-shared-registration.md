@@ -43,7 +43,7 @@ tests/
 Keep the registration in the setup path, not in `async_setup`. `async_setup` can run before `http` is ready, and the manifest declares no `dependencies`. Moving it there would mean adding `"dependencies": ["http", "frontend"]` and retesting startup ordering, which this phase does not need.
 
 - [x] Add `DATA_FRONTEND_REGISTERED = f"{DOMAIN}_frontend_registered"` to `const.py`. It is a separate top-level `hass.data` key, deliberately not inside `hass.data[DOMAIN]`, so the Phase 2 teardown that clears `hass.data[DOMAIN]` cannot reset it.
-- [x] In `__init__.py`, extract the static-path and panel block into `async def _async_register_frontend(hass: HomeAssistant) -> None`. It returns immediately when `hass.data.get(DATA_FRONTEND_REGISTERED)` is true. It sets the flag only after both registrations succeed, so a failed attempt is retried by the next setup. Keep the existing `try/except` and its log line inside it.
+- [x] In `__init__.py`, extract the static-path and panel block into `async def _async_register_frontend(hass: HomeAssistant) -> None`. `hass.data[DATA_FRONTEND_REGISTERED]` is a set of the steps that succeeded (`"static"`, `"panel"`). Each step runs only if it is missing from the set, and joins the set when it succeeds. A failed panel registration is retried by the next setup without re-adding the static route, which HA would add a second time. The steps run under an `asyncio.Lock` at `hass.data[DATA_FRONTEND_LOCK]`, because HA sets up a domain's entries concurrently and the static step awaits. Keep the existing `try/except` and its log line inside it.
 - [x] Replace the inline block in `async_setup_entry` with `await _async_register_frontend(hass)` at the same position.
 - [x] Do not add panel removal on unload. The panel stays registered for the life of the process, as on `main`.
 
@@ -52,7 +52,8 @@ Keep the registration in the setup path, not in `async_setup`. `async_setup` can
 Test setup notes: no existing test touches `hass.http`, and in the test harness it is `None`, so the `try` swallows an `AttributeError` and nothing registers. Set `hass.http = Mock(async_register_static_paths=AsyncMock())` before setup. Keep `from homeassistant.components.frontend import async_register_built_in_panel` as a local import inside `_async_register_frontend`. The patch target below only works while the import is local. Set entries up with `setup_platform(hass, ALARM_DOMAIN)` from `tests/common.py` plus the `mock_abode` fixture, the way `test_unload_entry` does.
 
 - [x] Set up one entry, unload it, set it up again. Assert `async_register_built_in_panel` (patch it where `__init__.py` imports it, `homeassistant.components.frontend.async_register_built_in_panel`) was called exactly once and `hass.http.async_register_static_paths` exactly once. On `main` the count is 2, so this test fails without the change.
-- [x] Make the first registration attempt raise, then set up again. Assert the second setup calls it again (the flag was not set by a failure).
+- [x] Make the first registration attempt raise, then set up again. Assert the second setup calls the panel registration again and does not call `async_register_static_paths` a second time.
+- [x] Two `_async_register_frontend` calls racing (`asyncio.gather`, with the static step held on an event) register the static route and the panel once each. Without the lock both pass the static check.
 
 ### Build Verification (required before marking phase complete)
 
