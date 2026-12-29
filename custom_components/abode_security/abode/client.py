@@ -198,6 +198,8 @@ class Client:
         self._auth_generation = 0
         self._auth_failure = None
         self._expired_generation = None
+        # 401 recoveries still in flight, by the login that was rejected
+        self._recoveries: dict[int, set[asyncio.Future[None]]] = {}
         self._rejected_paths: dict[tuple[str, str], float] = {}
         self._empty_reply_cooldown = 0.0
         self._last_auth_time: datetime | None = None  # Last successful auth
@@ -1282,6 +1284,29 @@ class Client:
     async def _send_request(
         self, method, path, headers=None, data=None, raise_on_error=True
     ):
+        recovery = asyncio.get_running_loop().create_future()
+        rejected_generation = None
+
+        def track(generation):
+            nonlocal rejected_generation
+            rejected_generation = generation
+            self._recoveries.setdefault(generation, set()).add(recovery)
+
+        try:
+            return await self._send_request_with_recovery(
+                method, path, headers, data, raise_on_error, track
+            )
+        finally:
+            if rejected_generation is not None:
+                pending = self._recoveries[rejected_generation]
+                pending.discard(recovery)
+                if not pending:
+                    del self._recoveries[rejected_generation]
+            recovery.cancel()
+
+    async def _send_request_with_recovery(
+        self, method, path, headers, data, raise_on_error, track_recovery
+    ):
         key = (method, path)
         rejected_generation = None
         for attempt in range(2):
@@ -1299,6 +1324,7 @@ class Client:
                         raise AuthenticationException((401, exc.message)) from exc
                     return exc.response
                 rejected_generation = exc.generation
+                track_recovery(rejected_generation)
                 await self._reauthenticate(exc.generation)
                 continue
 
@@ -1340,18 +1366,23 @@ class Client:
             log.debug("Could not check the session after an empty reply: %s", exc)
             return False
 
-        if expired and probed_generation == generation:
-            self._expired_generation = generation
-        # Another request may have proved it, and logged in, during the probe.
+        if probed_generation == generation:
+            if expired:
+                self._expired_generation = generation
+            return expired
+        # Another request logged in during the probe. Its retry is what proves
+        # the old login had expired, so wait for that.
+        while generation != self._expired_generation and (
+            pending := self._recoveries.get(generation)
+        ):
+            await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
         if generation == self._expired_generation:
             return True
-        if probed_generation != generation:
-            log.warning(
-                "%s %s got an empty reply while the login changed; "
-                "it may not have run",
-                method.upper(),
-                path,
-            )
+        log.warning(
+            "%s %s got an empty reply while the login changed; it may not have run",
+            method.upper(),
+            path,
+        )
         return False
 
     async def _send_request_once(

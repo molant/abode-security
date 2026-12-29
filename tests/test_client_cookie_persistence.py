@@ -305,7 +305,13 @@ async def test_unchanged_cookies_are_not_rewritten(hass):
 
 @pytest.mark.parametrize(
     ("before", "after", "writes"),
-    [(10000, 10060, 1), (10000, 13600, 2), (None, 10000, 2), (10000, None, 2)],
+    [
+        (10000, 10060, 1),
+        (10000, 10300, 2),
+        (10000, 9999, 2),
+        (None, 10000, 2),
+        (10000, None, 2),
+    ],
 )
 async def test_expiry_change_is_written_only_past_tolerance(
     hass, before, after, writes

@@ -452,3 +452,108 @@ async def test_empty_list_replies_mean_no_items():
 
     assert await client.get_automations() == []
     assert await client.get_timeline_events() == []
+
+
+@pytest.mark.parametrize("retry_status", [200, 401])
+async def test_empty_reply_waits_for_a_401_recovery_in_flight(retry_status):
+    client = _client()
+    retry_started = asyncio.Event()
+    probed = asyncio.Event()
+
+    async def hold_retry():
+        retry_started.set()
+        await probed.wait()
+
+    def reply(_method, path, token):
+        if path == "/two":
+            if token == "old-token":
+                return _Response(401)
+            return _Response(retry_status, hold_retry)
+        return _EmptyResponse() if token == "old-token" else _Response(200)
+
+    seen = _requests(client, reply)
+    send_once = client._send_request_once
+    recovering = []
+
+    async def probe_during_retry(method, path, *args, **kwargs):
+        if path != urls.PANEL:
+            return await send_once(method, path, *args, **kwargs)
+        recovering.append(
+            asyncio.create_task(
+                client.send_request("get", "/two", raise_on_error=False)
+            )
+        )
+        await retry_started.wait()
+        result = await send_once(method, path, *args, **kwargs)
+        asyncio.get_running_loop().call_later(0.01, probed.set)
+        return result
+
+    client._send_request_once = probe_during_retry
+    await asyncio.wait_for(client.send_request("put", "/one"), 5)
+    await recovering[0]
+
+    replayed = ("put", "/one", "new-token") in seen
+    assert replayed is (retry_status == 200)
+    client.login.assert_awaited_once()
+    assert client._recoveries == {}
+
+
+async def test_unproven_login_change_warns_and_does_not_replay(caplog):
+    client = _client()
+    seen = _requests(
+        client,
+        lambda _m, path, _t: _Response(200) if path == urls.PANEL else _EmptyResponse(),
+    )
+    send_once = client._send_request_once
+
+    async def login_before_probe(method, path, *args, **kwargs):
+        if path == urls.PANEL:
+            await client._reauthenticate(client._auth_generation)
+        return await send_once(method, path, *args, **kwargs)
+
+    client._send_request_once = login_before_probe
+    await client.send_request("post", "/apply")
+
+    assert [item[0] for item in seen] == ["post", "get"]
+    assert "it may not have run" in caplog.text
+
+
+async def test_panel_401_after_empty_reply_logs_in_and_replays():
+    client = _client()
+
+    def reply(_method, path, token):
+        if token == "new-token":
+            return _Response(200)
+        return _Response(401) if path == urls.PANEL else _EmptyResponse()
+
+    seen = _requests(client, reply)
+    await client.send_request("put", "/control")
+
+    assert seen[-1] == ("put", "/control", "new-token")
+    client.login.assert_awaited_once()
+
+
+async def test_healthy_probe_is_final_despite_another_recovery():
+    client = _client()
+
+    def reply(_method, path, token):
+        if path == "/two" and token == "old-token":
+            return _Response(401)
+        return _EmptyResponse() if path == "/apply" else _Response(200)
+
+    seen = _requests(client, reply)
+    send_once = client._send_request_once
+
+    async def recover_after_probe(method, path, *args, **kwargs):
+        result = await send_once(method, path, *args, **kwargs)
+        if path == urls.PANEL:
+            await client.send_request("get", "/two")
+        return result
+
+    client._send_request_once = recover_after_probe
+    await client.send_request("post", "/apply")
+
+    client.login.assert_awaited_once()
+    assert [item for item in seen if item[1] == "/apply"] == [
+        ("post", "/apply", "old-token")
+    ]

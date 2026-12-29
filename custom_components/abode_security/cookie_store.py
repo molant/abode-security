@@ -15,12 +15,13 @@ from yarl import URL
 
 from .const import DOMAIN
 
-# Skip a write that would only move expiry times by less than this.
-_EXPIRY_TOLERANCE = 3600
+# Skip a write that would only extend expiry times by less than this: a server
+# that extends them on every reply would otherwise cause a write per request.
+_EXPIRY_TOLERANCE = 300
 
 
 def _same_cookies(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> bool:
-    """Compare snapshots, allowing for small expiry drift."""
+    """Compare snapshots, ignoring small expiry extensions."""
     if len(old) != len(new):
         return False
     for before, after in zip(old, new, strict=True):
@@ -29,7 +30,7 @@ def _same_cookies(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> bool:
         if before["expires"] is None or after["expires"] is None:
             if before["expires"] != after["expires"]:
                 return False
-        elif abs(before["expires"] - after["expires"]) >= _EXPIRY_TOLERANCE:
+        elif not 0 <= after["expires"] - before["expires"] < _EXPIRY_TOLERANCE:
             return False
     return True
 
