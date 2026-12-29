@@ -3,7 +3,7 @@
 ## Active Workflows
 
 ### tests.yaml
-**Runs on**: Every push/PR to main or develop
+**Runs on**: Every push/PR to main or develop, and every PR into a `feature/**` branch
 
 **Jobs**:
 1. **tests** - Python code quality (all steps run through `uv run` against
@@ -20,7 +20,7 @@
 **Status**: Active
 
 ### validate.yaml
-**Runs on**: Every push/PR to main or develop
+**Runs on**: Every push/PR to main or develop, and every PR into a `feature/**` branch
 
 **Jobs**:
 - Validate HACS manifest
