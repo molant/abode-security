@@ -23,7 +23,8 @@ These changes are deliberate and must not be reverted by a sync:
   Home Assistant's private storage and removed with the config entry.
   Sessions are recreated on failures rather than on a fixed timer.
 - A 401 response refreshes authentication and retries the rejected request once;
-  concurrent requests share the refresh.
+  concurrent requests share the refresh. An empty 200 gets the same treatment
+  once a panel read confirms the session has expired.
 - `lomond` WebSocket transport replaced with `aiohttp.ClientWebSocketResponse` (issue #61, Phase 3). SocketIO daemon thread folded into the HA event loop.
 - `devices/pkg.py` removed: its runtime folder scan and imports ran on the event loop (issue #323). `devices/__init__.py` imports the device modules by name instead.
 - `devices/binary_sensor.py` status mapping (issue #210):

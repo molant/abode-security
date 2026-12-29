@@ -441,10 +441,10 @@ class ActionTriggerCoordinator:
             return "entity_missing"
 
         # Abode entities track the SocketIO connection
-        # (AbodeEntity._update_connection_status), and the client recreates its
-        # session every ~30 minutes, so this is a routine state — not an edge
-        # case. Checked before the call, so unlike an after-the-fact state
-        # re-read there is no await for a concurrent callback to slip into.
+        # (AbodeEntity._update_connection_status), which drops and reconnects
+        # in normal use, so this is a routine state — not an edge case. Checked
+        # before the call, so unlike an after-the-fact state re-read there is no
+        # await for a concurrent callback to slip into.
         if state.state == STATE_UNAVAILABLE:
             _LOGGER.error(
                 "Alarm entity %s for action '%s' is unavailable — Home Assistant "

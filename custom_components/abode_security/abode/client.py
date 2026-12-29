@@ -6,6 +6,7 @@ import asyncio
 import builtins
 import json as json_module
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -84,14 +85,16 @@ class Everything:
 class ResponseWrapper:
     """Wrapper to provide response-like interface with cached body."""
 
-    def __init__(self, response_data, status, headers_dict):
+    def __init__(self, response_data, status, headers_dict, auth_generation=None):
         """Initialize wrapper with response data extracted from context manager.
 
         Args:
             response_data: Cached response body (dict, str, or bytes)
             status: HTTP status code
             headers_dict: Response headers as dict
+            auth_generation: Login the request was sent with
         """
+        self.auth_generation = auth_generation
         self._body = response_data
         self._status = status
         self._headers = headers_dict
@@ -106,8 +109,15 @@ class ResponseWrapper:
         """Get response headers."""
         return self._headers
 
+    @property
+    def is_empty(self):
+        """Whether the server sent no usable body (empty, or JSON null)."""
+        return self._body is None
+
     async def json(self):
-        """Return cached JSON body."""
+        """Return cached JSON body, or raise the Abode error if there is none."""
+        if self.is_empty:
+            raise Exception(errors.REQUEST)
         if isinstance(self._body, dict):
             return self._body
         if isinstance(self._body, str):
@@ -122,6 +132,11 @@ class ResponseWrapper:
         if isinstance(self._body, dict):
             return json_module.dumps(self._body)
         return str(self._body)
+
+
+# How long to hold off another login after one that did not help. Every login
+# risks a "new device" email from Abode.
+_LOGIN_COOLDOWN = 300
 
 
 class _Unauthorized(AuthenticationException):
@@ -178,6 +193,9 @@ class Client:
         self._auth_count = 0  # Total authentications
         self._auth_generation = 0
         self._auth_failure = None
+        self._expired_generation = None
+        self._rejected_paths: dict[tuple[str, str], float] = {}
+        self._empty_reply_cooldown = 0.0
         self._last_auth_time: datetime | None = None  # Last successful auth
         self._last_successful_request: datetime | None = (
             None  # Last successful API call
@@ -408,7 +426,11 @@ class Client:
         if self._cookie_store is None:
             return
         async with self._cookie_save_lock:
-            await self._cookie_store.async_save(self._session.cookie_jar)
+            try:
+                await self._cookie_store.async_save(self._session.cookie_jar)
+            except builtins.Exception:
+                # Abode has already accepted the request at this point.
+                log.warning("Could not save authentication cookies", exc_info=True)
 
     async def logout(self):
         """Explicit Abode logout."""
@@ -717,7 +739,7 @@ class Client:
             )
             resp_data = []
         else:
-            resp_data = await resp.json()
+            resp_data = [] if resp.is_empty else await resp.json()
         log.debug("Get Automations URL (get): %s", urls.AUTOMATION)
         log.debug("Get Automations Response: %s", _redact(resp_data))
 
@@ -860,7 +882,7 @@ class Client:
 
         log.debug("Get Timeline Events URL (get): %s", urls.TIMELINE)
 
-        timeline_events = await response.json()
+        timeline_events = [] if response.is_empty else await response.json()
 
         log.debug("Get Timeline Events Response: %s", _redact(timeline_events))
 
@@ -1242,17 +1264,77 @@ class Client:
     async def _send_request(
         self, method, path, headers=None, data=None, raise_on_error=True
     ):
+        key = (method, path)
+        rejected_generation = None
         for attempt in range(2):
             try:
-                return await self._send_request_once(
+                response = await self._send_request_once(
                     method, path, headers, data, raise_on_error=raise_on_error
                 )
             except _Unauthorized as exc:
                 if attempt:
+                    self._rejected_paths[key] = (
+                        time.monotonic() + _LOGIN_COOLDOWN
+                    )
+                if attempt or self._rejected_paths.get(key, 0) > time.monotonic():
                     if raise_on_error:
                         raise AuthenticationException((401, exc.message)) from exc
                     return exc.response
+                rejected_generation = exc.generation
                 await self._reauthenticate(exc.generation)
+                continue
+
+            self._rejected_paths.pop(key, None)
+            if attempt:
+                if rejected_generation is not None:
+                    self._expired_generation = rejected_generation
+                elif response.is_empty:
+                    self._empty_reply_cooldown = time.monotonic() + _LOGIN_COOLDOWN
+                return response
+            if not await self._session_expired(method, path, response):
+                return response
+            await self._reauthenticate(response.auth_generation)
+
+    async def _session_expired(self, method, path, response):
+        """Tell an expired session from an endpoint that replies with no body.
+
+        Abode can answer an expired session with an empty 200. Some commands
+        may do so on success, and replaying those would run them twice, so
+        only a panel read that also fails counts as proof of expiry.
+        """
+        if method == "head" or response.status != 200 or not response.is_empty:
+            return False
+        if self._empty_reply_cooldown > time.monotonic():
+            return False
+        generation = response.auth_generation
+        if path == urls.PANEL or generation == self._expired_generation:
+            self._expired_generation = generation
+            return True
+
+        try:
+            probe = await self._send_request_once("get", urls.PANEL)
+            expired = probe.is_empty
+            probed_generation = probe.auth_generation
+        except _Unauthorized as exc:
+            expired = True
+            probed_generation = exc.generation
+        except builtins.Exception as exc:
+            log.debug("Could not check the session after an empty reply: %s", exc)
+            return False
+
+        if expired and probed_generation == generation:
+            self._expired_generation = generation
+        # Another request may have proved it, and logged in, during the probe.
+        if generation == self._expired_generation:
+            return True
+        if probed_generation != generation:
+            log.warning(
+                "%s %s got an empty reply while the login changed; "
+                "it may not have run",
+                method.upper(),
+                path,
+            )
+        return False
 
     async def _send_request_once(
         self, method, path, headers=None, data=None, raise_on_error=True
@@ -1314,6 +1396,10 @@ class Client:
                     # Extract body while response is still valid
                     try:
                         body = await response.json()
+                    except aiohttp.ContentTypeError:
+                        if await response.read():
+                            raise
+                        body = None
                     except Exception as exc:
                         # JSON parsing failure - check if it's an auth issue
                         raw_text = await response.text()
@@ -1347,7 +1433,7 @@ class Client:
                     self._set_connection_status("connected")
                     self._last_successful_request = datetime.now()
                     self._consecutive_failures = 0
-                    return ResponseWrapper(body, status, headers_dict)
+                    return ResponseWrapper(body, status, headers_dict, auth_generation)
 
                 if status == 429:
                     retry_after_header = response.headers.get("Retry-After")

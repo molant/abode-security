@@ -15,6 +15,24 @@ from yarl import URL
 
 from .const import DOMAIN
 
+# Skip a write that would only move expiry times by less than this.
+_EXPIRY_TOLERANCE = 3600
+
+
+def _same_cookies(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> bool:
+    """Compare snapshots, allowing for small expiry drift."""
+    if len(old) != len(new):
+        return False
+    for before, after in zip(old, new, strict=True):
+        if before | {"expires": None} != after | {"expires": None}:
+            return False
+        if before["expires"] is None or after["expires"] is None:
+            if before["expires"] != after["expires"]:
+                return False
+        elif abs(before["expires"] - after["expires"]) >= _EXPIRY_TOLERANCE:
+            return False
+    return True
+
 
 class CookieStore:
     """Store one account's cookie jar with private file permissions."""
@@ -24,6 +42,7 @@ class CookieStore:
         self._store: Store[dict[str, Any]] = Store(
             hass, 1, f"{DOMAIN}.cookies.{account}", private=True, atomic_writes=True
         )
+        self._saved: list[dict[str, Any]] | None = None
 
     async def async_load(self) -> CookieJar:
         """Restore cookies, respecting host-only scope and absolute expiry."""
@@ -74,8 +93,12 @@ class CookieStore:
                         "expires": jar._expirations.get(key),
                     }
                 )
+        if self._saved is not None and _same_cookies(self._saved, cookies):
+            return
         await self._store.async_save({"cookies": cookies})
+        self._saved = cookies
 
     async def async_remove(self) -> None:
         """Remove cookies when the config entry is removed."""
         await self._store.async_remove()
+        self._saved = None

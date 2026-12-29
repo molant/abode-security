@@ -325,8 +325,8 @@ class TestActionExecution:
         Home Assistant drops unavailable entities before dispatching an entity
         service call and only logs it (helpers/service.py filters
         `entity_candidates` on `e.available`). Abode entities mark themselves
-        unavailable whenever the SocketIO stream is down — which happens on
-        every ~30-minute session recreation — so without this check an action
+        unavailable whenever the SocketIO stream is down — which happens in
+        normal use as it reconnects — so without this check an action
         firing during a reconnect would report "Alarm raised." while no
         request ever left the process.
         """

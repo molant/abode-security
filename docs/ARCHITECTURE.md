@@ -63,7 +63,7 @@ flowchart TB
 REST API gateway with session management:
 
 - **Async HTTP** via `aiohttp` with connection pooling
-- **Session lifecycle**: proactive recreation every 30 min (before Abode's ~1.5h timeout)
+- **Session lifecycle**: login on demand when a request shows the session has expired; cookies and device ID persist across restarts (`cookie_store.py`)
 - **Retry logic**: 3 attempts, exponential backoff, rate-limit (429) detection
 - **Auth**: token management, MFA support, cookie sync to SocketIO
 
@@ -569,7 +569,7 @@ Two deliberate boundaries:
 2. **Custom actions** — sensor-to-alarm mappings gated by mode, with delay and debounce
 3. **Timeline event management** — acknowledge/dismiss alarm events
 4. **CMS settings control** — test mode, monitoring active, dispatch settings
-5. **Smart session management** — proactive recreation, empty-response detection
+5. **Smart session management** — login on demand, empty-response detection
 
 ## File Structure
 

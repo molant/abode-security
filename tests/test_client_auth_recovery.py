@@ -3,13 +3,19 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
 
 from custom_components.abode_security.abode.client import Client
+from custom_components.abode_security.abode.devices.alarm import Alarm
 from custom_components.abode_security.abode.exceptions import (
     AuthenticationException,
     RateLimitException,
 )
+from custom_components.abode_security.abode.exceptions import (
+    Exception as AbodeException,
+)
+from custom_components.abode_security.abode.helpers import urls
 
 
 class _Response:
@@ -199,3 +205,250 @@ async def test_waiting_request_uses_credentials_after_session_swap():
     headers = client._session.get.call_args.kwargs["headers"]
     assert headers["ABODE-API-KEY"] == "new-token"
     assert headers["Authorization"] == "Bearer new-oauth"
+
+
+class _EmptyResponse(_Response):
+    def __init__(self):
+        super().__init__(200)
+
+    async def json(self):
+        return None
+
+
+def _requests(client, reply):
+    """Route every verb through ``reply(method, path, token)`` and log it."""
+    seen = []
+
+    def handler(method):
+        def call(url, *, headers, json):  # noqa: ARG001
+            path = url.removeprefix(urls.BASE)
+            seen.append((method, path, headers["ABODE-API-KEY"]))
+            return reply(method, path, headers["ABODE-API-KEY"])
+
+        return call
+
+    for method in ("get", "post", "put", "head"):
+        getattr(client._session, method).side_effect = handler(method)
+    return seen
+
+
+async def test_empty_reply_from_expired_session_logs_in_and_retries():
+    client = _client()
+    seen = _requests(
+        client,
+        lambda _m, _p, token: (
+            _EmptyResponse() if token == "old-token" else _Response(200)
+        ),
+    )
+
+    response = await client.send_request("put", "/control")
+
+    assert await response.json() == {"ok": True}
+    client.login.assert_awaited_once()
+    assert seen == [
+        ("put", "/control", "old-token"),
+        ("get", urls.PANEL, "old-token"),
+        ("put", "/control", "new-token"),
+    ]
+
+
+async def test_empty_reply_from_live_session_is_not_replayed():
+    client = _client()
+    seen = _requests(
+        client,
+        lambda _m, path, _t: _EmptyResponse() if path == "/apply" else _Response(200),
+    )
+
+    response = await client.send_request("post", "/apply")
+
+    assert response.status == 200
+    client.login.assert_not_awaited()
+    assert [item[0] for item in seen] == ["post", "get"]
+
+
+async def test_failed_probe_does_not_replay_command():
+    client = _client()
+    seen = _requests(
+        client,
+        lambda _m, path, _t: _EmptyResponse() if path == "/apply" else _Response(429),
+    )
+
+    await client.send_request("post", "/apply")
+
+    client.login.assert_not_awaited()
+    assert [item[0] for item in seen] == ["post", "get"]
+
+
+async def test_head_reply_is_never_treated_as_expired():
+    client = _client()
+    seen = _requests(client, lambda *_a: _EmptyResponse())
+
+    await client.send_request("head", "/image")
+
+    assert len(seen) == 1
+    client.login.assert_not_awaited()
+
+
+async def test_concurrent_empty_replies_share_login_and_both_retry():
+    client = _client()
+    seen = _requests(
+        client,
+        lambda _m, _p, token: (
+            _EmptyResponse() if token == "old-token" else _Response(200)
+        ),
+    )
+
+    responses = await asyncio.gather(
+        client.send_request("put", "/one"), client.send_request("put", "/two")
+    )
+
+    assert [await item.json() for item in responses] == [{"ok": True}] * 2
+    client.login.assert_awaited_once()
+    assert ("put", "/one", "new-token") in seen
+    assert ("put", "/two", "new-token") in seen
+
+
+async def test_endpoint_rejecting_fresh_credentials_does_not_login_each_call():
+    client = _client()
+    _requests(
+        client,
+        lambda _m, path, _t: _Response(401 if path == "/forbidden" else 200),
+    )
+
+    for _ in range(3):
+        response = await client.send_request("get", "/forbidden", raise_on_error=False)
+        assert response.status == 401
+    client.login.assert_awaited_once()
+
+    client._rejected_paths = dict.fromkeys(client._rejected_paths, 0)
+    await client.send_request("get", "/forbidden", raise_on_error=False)
+    assert client.login.await_count == 2
+
+
+async def test_cookie_save_failure_does_not_fail_request():
+    client = _client()
+    client._cookie_store = MagicMock()
+    client._cookie_store.async_save = AsyncMock(side_effect=OSError("disk full"))
+    reply = _Response(200)
+    reply.headers["Set-Cookie"] = "a=b"
+    _requests(client, lambda *_a: reply)
+
+    response = await client.send_request("put", "/control")
+
+    assert response.status == 200
+    client._cookie_store.async_save.assert_awaited_once()
+
+
+async def test_plain_string_reply_is_returned_unchanged():
+    client = _client()
+    reply = _Response(200)
+    reply.json = AsyncMock(return_value="done")
+    seen = _requests(client, lambda *_a: reply)
+
+    response = await client.send_request("post", "/apply")
+
+    assert await response.text() == "done"
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("path", [urls.PANEL, "/apply"])
+async def test_persistent_empty_replies_do_not_login_each_call(path):
+    client = _client()
+    _requests(client, lambda *_a: _EmptyResponse())
+
+    for _ in range(5):
+        await client.send_request("get", path)
+    client.login.assert_awaited_once()
+
+    client._empty_reply_cooldown = 0
+    await client.send_request("get", path)
+    assert client.login.await_count == 2
+
+
+async def test_empty_reply_is_retried_when_a_401_refresh_wins_the_race():
+    client = _client()
+
+    def reply(_method, path, token):
+        if token == "new-token":
+            return _Response(200)
+        return _Response(401) if path == "/two" else _EmptyResponse()
+
+    seen = _requests(client, reply)
+    send_once = client._send_request_once
+
+    async def refresh_before_probe(method, path, *args, **kwargs):
+        if path == urls.PANEL:
+            await client.send_request("get", "/two")
+        return await send_once(method, path, *args, **kwargs)
+
+    client._send_request_once = refresh_before_probe
+    response = await client.send_request("put", "/one")
+
+    assert await response.json() == {"ok": True}
+    assert ("put", "/one", "new-token") in seen
+    client.login.assert_awaited_once()
+
+
+@pytest.mark.parametrize("body", [b"", b"<html></html>"])
+async def test_reply_without_json_content_type(body):
+    client = _client()
+
+    def reply(_method, _path, token):
+        response = _Response(200)
+        if token == "old-token":
+            response.json = AsyncMock(
+                side_effect=aiohttp.ContentTypeError(MagicMock(), ())
+            )
+            response.read = AsyncMock(return_value=body)
+        return response
+
+    _requests(client, reply)
+
+    if body:
+        with pytest.raises(AbodeException):
+            await client.send_request("put", "/control")
+        client.login.assert_not_awaited()
+    else:
+        response = await client.send_request("put", "/control")
+        assert await response.json() == {"ok": True}
+        client.login.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "command", [("set_mode", "away"), ("trigger_manual_alarm", "PANIC")]
+)
+async def test_empty_reply_to_alarm_command_raises_abode_error(command):
+    client = _client()
+    _requests(
+        client,
+        lambda _m, path, _t: _Response(200) if path == urls.PANEL else _EmptyResponse(),
+    )
+    alarm = Alarm({"id": "area_1", "area": "1", "mode": {}}, client)
+    name, argument = command
+
+    with pytest.raises(AbodeException):
+        await getattr(alarm, name)(argument)
+    client.login.assert_not_awaited()
+
+
+async def test_empty_cms_reply_keeps_other_settings():
+    client = _client()
+    _requests(
+        client,
+        lambda _m, path, _t: (
+            _EmptyResponse() if path == urls.SECURITY_PANEL else _Response(200)
+        ),
+    )
+
+    assert await client._fetch_cms_from_security_panel() == {}
+
+
+async def test_empty_list_replies_mean_no_items():
+    client = _client()
+    _requests(
+        client,
+        lambda _m, path, _t: _Response(200) if path == urls.PANEL else _EmptyResponse(),
+    )
+
+    assert await client.get_automations() == []
+    assert await client.get_timeline_events() == []

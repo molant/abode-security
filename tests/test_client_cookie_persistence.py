@@ -284,3 +284,41 @@ async def test_flow_keeps_unfinished_mfa_cookies_in_memory(hass, finish_mfa):
         else:
             hass.config_entries.flow.async_abort(flow["flow_id"])
             assert await store._store.async_load() is None
+
+
+async def test_unchanged_cookies_are_not_rewritten(hass):
+    jar = CookieJar()
+    jar.update_cookies({"remember": "one"}, URL(urls.BASE))
+    store = CookieStore(hass, "first@example.com")
+
+    with patch.object(
+        store._store, "async_save", wraps=store._store.async_save
+    ) as save:
+        await store.async_save(jar)
+        await store.async_save(jar)
+        assert save.await_count == 1
+
+        jar.update_cookies({"remember": "two"}, URL(urls.BASE))
+        await store.async_save(jar)
+        assert save.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "writes"),
+    [(10000, 10060, 1), (10000, 13600, 2), (None, 10000, 2), (10000, None, 2)],
+)
+async def test_expiry_change_is_written_only_past_tolerance(
+    hass, before, after, writes
+):
+    store = CookieStore(hass, "first@example.com")
+    key = ("my.goabode.com", "/", "remember")
+    jar = MagicMock(host_only_cookies=frozenset())
+    jar.__iter__.return_value = iter(())
+    jar.cookies = {key[:2]: SimpleCookie({"remember": "one"})}
+
+    with patch.object(store._store, "async_save", new=AsyncMock()) as save:
+        for expires in (before, after):
+            jar._expirations = {} if expires is None else {key: expires}
+            await store.async_save(jar)
+
+    assert save.await_count == writes
