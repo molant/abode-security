@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, State
@@ -18,7 +18,11 @@ from .const import (
     DEFAULT_POLLING_INTERVAL,
     DEFAULT_RETRY_COUNT,
     DOMAIN,
+    LOGGER,
 )
+
+if TYPE_CHECKING:
+    from .models import AbodeSystem
 
 
 def entry_option(entry: ConfigEntry, key: str, default: Any) -> Any:
@@ -61,6 +65,21 @@ def setup_options(options: Mapping[str, Any], data: Mapping[str, Any]) -> SetupO
         enable_events=bool(enable_events),
         retry_count=_int(CONF_RETRY_COUNT, DEFAULT_RETRY_COUNT),
     )
+
+
+def sole_loaded_system(hass: HomeAssistant) -> AbodeSystem | None:
+    """Return the runtime of the only loaded Abode entry, or None.
+
+    None with zero loaded entries, and with more than one: callers that need a
+    specific account must say which (an ``entry_id`` parameter, Phase 3).
+    """
+    entries = hass.config_entries.async_loaded_entries(DOMAIN)
+    if len(entries) == 1:
+        system: AbodeSystem = entries[0].runtime_data
+        return system
+    if entries:
+        LOGGER.debug("%d Abode entries loaded; no single account", len(entries))
+    return None
 
 
 def find_abode_alarm_panel(hass: HomeAssistant) -> State | None:

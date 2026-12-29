@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import probatio as vol
 from homeassistant.components.websocket_api.decorators import (
@@ -13,7 +13,8 @@ from homeassistant.components.websocket_api.decorators import (
 )
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN, MAX_SCHEDULE_NAME_LENGTH
+from .const import MAX_SCHEDULE_NAME_LENGTH
+from .helpers import sole_loaded_system
 from .scheduling.models import WEEKDAYS
 
 if TYPE_CHECKING:
@@ -39,11 +40,9 @@ def _non_bool_bool(value: object) -> bool:
 
 
 def _get_schedule_manager(hass: HomeAssistant) -> ScheduleManager | None:
-    """Return the ScheduleManager from hass.data, or None if not ready."""
-    return cast(
-        "ScheduleManager | None",
-        hass.data.get(DOMAIN, {}).get("schedule_manager"),
-    )
+    """Return the sole loaded account's ScheduleManager, or None if not ready."""
+    system = sole_loaded_system(hass)
+    return system.schedule_manager if system else None
 
 
 # --- schedules/list ---
