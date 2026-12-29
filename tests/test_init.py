@@ -3,7 +3,7 @@
 import logging
 from datetime import timedelta
 from http import HTTPStatus
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from homeassistant.components.alarm_control_panel import DOMAIN as ALARM_DOMAIN
@@ -72,6 +72,55 @@ async def test_unload_entry(hass: HomeAssistant, mock_abode) -> None:
     assert await hass.config_entries.async_unload(mock_entry.entry_id)
     mock_abode.logout.assert_called_once()
     mock_abode.events.stop.assert_called_once()
+
+
+async def _setup_entry_again(hass: HomeAssistant, entry_id: str) -> None:
+    """Set an unloaded entry up again with the same patches setup_platform uses."""
+    mock_sio = MagicMock()
+    mock_sio.SocketIO.return_value.stop = AsyncMock()
+    with (
+        patch("custom_components.abode_security.PLATFORMS", [ALARM_DOMAIN]),
+        patch("custom_components.abode_security.abode.event_controller.sio", mock_sio),
+    ):
+        assert await hass.config_entries.async_setup(entry_id)
+    await hass.async_block_till_done()
+
+
+async def test_frontend_registered_once_across_reload(
+    hass: HomeAssistant,
+    mock_abode,  # noqa: ARG001
+) -> None:
+    """The sidebar panel and static route register once per process."""
+    hass.http = Mock(async_register_static_paths=AsyncMock())
+    with patch(
+        "homeassistant.components.frontend.async_register_built_in_panel"
+    ) as register_panel:
+        mock_entry = await setup_platform(hass, ALARM_DOMAIN)
+        assert await hass.config_entries.async_unload(mock_entry.entry_id)
+        await _setup_entry_again(hass, mock_entry.entry_id)
+
+    assert mock_entry.state is ConfigEntryState.LOADED
+    register_panel.assert_called_once()
+    hass.http.async_register_static_paths.assert_awaited_once()
+
+
+async def test_frontend_registration_retried_after_failure(
+    hass: HomeAssistant,
+    mock_abode,  # noqa: ARG001
+) -> None:
+    """A failed registration does not set the flag, so the next setup retries."""
+    hass.http = Mock(async_register_static_paths=AsyncMock())
+    with patch(
+        "homeassistant.components.frontend.async_register_built_in_panel",
+        side_effect=[RuntimeError("boom"), None],
+    ) as register_panel:
+        mock_entry = await setup_platform(hass, ALARM_DOMAIN)
+        assert mock_entry.state is ConfigEntryState.LOADED
+        assert await hass.config_entries.async_unload(mock_entry.entry_id)
+        await _setup_entry_again(hass, mock_entry.entry_id)
+
+    assert register_panel.call_count == 2
+    assert hass.http.async_register_static_paths.await_count == 2
 
 
 async def test_unload_quiesces_schedules_before_the_session(

@@ -1,5 +1,5 @@
 ---
-status: pending
+status: done
 ---
 
 # Phase 1: Shared registration
@@ -33,34 +33,34 @@ tests/
 
 ### Baseline Test Verification (before starting implementation)
 
-- [ ] `./scripts/check.sh` passes (lint, mypy, pyright, unit tests). Read the whole output: ruff prints "All checks passed!" partway through, and a later gate can still fail.
-- [ ] `uv run pytest -m integration` against the mock server (`python tests/mock_server/main.py` in another shell, or `./scripts/dev.sh`). It takes over 5 minutes on `main` too, so compare against `main` before blaming this branch.
-- [ ] `cd frontend && npm test` passes.
-- [ ] If anything fails, fix it in a separate commit first.
+- [x] `./scripts/check.sh` passes (lint, mypy, pyright, unit tests). Read the whole output: ruff prints "All checks passed!" partway through, and a later gate can still fail.
+- [x] `uv run pytest -m integration` against the mock server (`python tests/mock_server/main.py` in another shell, or `./scripts/dev.sh`). It takes over 5 minutes on `main` too, so compare against `main` before blaming this branch.
+- [x] `cd frontend && npm test` passes.
+- [x] If anything fails, fix it in a separate commit first.
 
 ### Sub-Phase A: Register once
 
 Keep the registration in the setup path, not in `async_setup`. `async_setup` can run before `http` is ready, and the manifest declares no `dependencies`. Moving it there would mean adding `"dependencies": ["http", "frontend"]` and retesting startup ordering, which this phase does not need.
 
-- [ ] Add `DATA_FRONTEND_REGISTERED = f"{DOMAIN}_frontend_registered"` to `const.py`. It is a separate top-level `hass.data` key, deliberately not inside `hass.data[DOMAIN]`, so the Phase 2 teardown that clears `hass.data[DOMAIN]` cannot reset it.
-- [ ] In `__init__.py`, extract the static-path and panel block into `async def _async_register_frontend(hass: HomeAssistant) -> None`. It returns immediately when `hass.data.get(DATA_FRONTEND_REGISTERED)` is true. It sets the flag only after both registrations succeed, so a failed attempt is retried by the next setup. Keep the existing `try/except` and its log line inside it.
-- [ ] Replace the inline block in `async_setup_entry` with `await _async_register_frontend(hass)` at the same position.
-- [ ] Do not add panel removal on unload. The panel stays registered for the life of the process, as on `main`.
+- [x] Add `DATA_FRONTEND_REGISTERED = f"{DOMAIN}_frontend_registered"` to `const.py`. It is a separate top-level `hass.data` key, deliberately not inside `hass.data[DOMAIN]`, so the Phase 2 teardown that clears `hass.data[DOMAIN]` cannot reset it.
+- [x] In `__init__.py`, extract the static-path and panel block into `async def _async_register_frontend(hass: HomeAssistant) -> None`. It returns immediately when `hass.data.get(DATA_FRONTEND_REGISTERED)` is true. It sets the flag only after both registrations succeed, so a failed attempt is retried by the next setup. Keep the existing `try/except` and its log line inside it.
+- [x] Replace the inline block in `async_setup_entry` with `await _async_register_frontend(hass)` at the same position.
+- [x] Do not add panel removal on unload. The panel stays registered for the life of the process, as on `main`.
 
 #### Tests (`tests/test_init.py`)
 
 Test setup notes: no existing test touches `hass.http`, and in the test harness it is `None`, so the `try` swallows an `AttributeError` and nothing registers. Set `hass.http = Mock(async_register_static_paths=AsyncMock())` before setup. Keep `from homeassistant.components.frontend import async_register_built_in_panel` as a local import inside `_async_register_frontend`. The patch target below only works while the import is local. Set entries up with `setup_platform(hass, ALARM_DOMAIN)` from `tests/common.py` plus the `mock_abode` fixture, the way `test_unload_entry` does.
 
-- [ ] Set up one entry, unload it, set it up again. Assert `async_register_built_in_panel` (patch it where `__init__.py` imports it, `homeassistant.components.frontend.async_register_built_in_panel`) was called exactly once and `hass.http.async_register_static_paths` exactly once. On `main` the count is 2, so this test fails without the change.
-- [ ] Make the first registration attempt raise, then set up again. Assert the second setup calls it again (the flag was not set by a failure).
+- [x] Set up one entry, unload it, set it up again. Assert `async_register_built_in_panel` (patch it where `__init__.py` imports it, `homeassistant.components.frontend.async_register_built_in_panel`) was called exactly once and `hass.http.async_register_static_paths` exactly once. On `main` the count is 2, so this test fails without the change.
+- [x] Make the first registration attempt raise, then set up again. Assert the second setup calls it again (the flag was not set by a failure).
 
 ### Build Verification (required before marking phase complete)
 
-- [ ] `./scripts/check.sh`: zero errors. Read the whole output, not the first "All checks passed!".
-- [ ] `uv run pytest -m integration`: no new failures compared with the baseline.
-- [ ] `cd frontend && npm test` still passes (no frontend change expected).
-- [ ] Scan pytest output for new warnings (`never awaited`, `Overwriting panel`).
-- [ ] Mark `status: done` only after all of the above pass.
+- [x] `./scripts/check.sh`: zero errors. Read the whole output, not the first "All checks passed!".
+- [x] `uv run pytest -m integration`: no new failures compared with the baseline.
+- [x] `cd frontend && npm test` still passes (no frontend change expected).
+- [x] Scan pytest output for new warnings (`never awaited`, `Overwriting panel`).
+- [x] Mark `status: done` only after all of the above pass.
 
 ### Manual Verification with MCP Tools
 
