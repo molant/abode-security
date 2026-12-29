@@ -34,7 +34,6 @@ from custom_components.abode_security.const import (
     CONF_POLLING,
     CONF_POLLING_INTERVAL,
     CONF_RETRY_COUNT,
-    CONF_SNAPSHOT_RETENTION_DAYS,
     DEFAULT_ENABLE_EVENTS,
     DEFAULT_RETRY_COUNT,
     DEFAULT_SNAPSHOT_RETENTION_DAYS,
@@ -404,13 +403,13 @@ async def test_enabled_events_start_push_unless_polling(
 async def test_purge_task_uses_configured_retention(
     hass: HomeAssistant, mock_abode: object
 ) -> None:
-    """Purge uses the retention days from entry options when set."""
+    """Purge reads the shared ConfigStore's retention at each run."""
     del mock_abode
     purge_mock = AsyncMock(return_value=0)
     with patch("custom_components.abode_security.snapshot.async_purge_old", purge_mock):
-        mock_entry = await setup_platform(hass, ALARM_DOMAIN)
-        hass.config_entries.async_update_entry(
-            mock_entry, options={CONF_SNAPSHOT_RETENTION_DAYS: 60}
+        await setup_platform(hass, ALARM_DOMAIN)
+        await hass.data[DATA_SHARED].config_store.async_set(
+            "snapshot_retention_days", 60
         )
         await hass.async_block_till_done()
         purge_mock.reset_mock()
@@ -752,3 +751,45 @@ async def test_unloading_one_of_two_entries_keeps_the_other_running(
 
         assert await hass.config_entries.async_unload(second.entry_id)
     assert DATA_SHARED not in hass.data
+
+
+async def test_config_set_retention_applies_at_the_next_purge(
+    hass: HomeAssistant,
+    mock_abode,  # noqa: ARG001
+    hass_ws_client,
+) -> None:
+    """Retention is validated by config/set and read at each purge run."""
+    purge_sync = Mock(return_value=0)
+    with patch("custom_components.abode_security.snapshot._purge_old_sync", purge_sync):
+        await setup_platform(hass, ALARM_DOMAIN)
+        client = await hass_ws_client(hass)
+
+        for msg_id, days in ((1, 0), (2, 366)):
+            await client.send_json(
+                {
+                    "id": msg_id,
+                    "type": "abode_security/config/set",
+                    "snapshot_retention_days": days,
+                }
+            )
+            assert not (await client.receive_json())["success"]
+
+        await client.send_json(
+            {
+                "id": 3,
+                "type": "abode_security/config/set",
+                "snapshot_retention_days": 10,
+            }
+        )
+        response = await client.receive_json()
+        assert response["success"]
+        assert response["result"]["snapshot_retention_days"] == 10
+        await hass.async_block_till_done()
+        purge_sync.reset_mock()
+
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=25))
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    purge_sync.assert_called_once()
+    # Called positionally through the executor: (snapshot_dir, retention_days, now)
+    assert purge_sync.call_args.args[1] == 10

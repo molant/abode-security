@@ -433,7 +433,7 @@ Storage split:
 
 - **Entry data** (immutable after install) — username, password, polling flag
 - **Entry options** (user-modifiable) — polling interval, event enable, retry count, debug logging
-- **Config store** (`.storage/abode_security_config.json`, managed by `ConfigStore`) — runtime settings like action-trigger debounce; separate from entry so tweaks don't require reauth
+- **Config store** (`.storage/abode_security_config.json`, managed by `ConfigStore`) — settings shared by every account: action-trigger debounce (`debounce_seconds`) and `snapshot_retention_days` (1–365). Changed through `config/set` without a reload; `async_set` / `async_update` reject unknown keys and out-of-range retention
 
 ## Frontend Panel (`frontend/src/`)
 
@@ -602,7 +602,7 @@ abode-security/
 
 ## Daily Snapshot Purge
 
-`shared_runtime.py` registers a `async_track_time_interval` callback (interval 24 h, `cancel_on_shutdown=True`) that calls `snapshot.async_purge_old` to delete JPEG files in `/config/www/abode_security_snapshots/` older than the configured retention window. The retention is user-configurable via the integration's options flow (`snapshot_retention_days`, default 30, range 1–365). A startup call ensures the purge runs immediately on integration load without waiting 24 h.
+`shared_runtime.py` registers a `async_track_time_interval` callback (interval 24 h, `cancel_on_shutdown=True`) that calls `snapshot.async_purge_old` to delete JPEG files in `/config/www/abode_security_snapshots/` older than the configured retention window. The retention is the shared `ConfigStore` value `snapshot_retention_days` (default 30, range 1–365, set through `config/set`), read at each run so a change applies at the next purge without a reload. The first time the shared runtime is built, a one-shot `retention` migration copies a whole-number value from the creating entry's legacy `entry.options["snapshot_retention_days"]` and leaves the option in place; the options flow keeps that key when it saves. A startup call ensures the purge runs immediately when the shared runtime is built, without waiting 24 h.
 
 ## Related Docs
 
