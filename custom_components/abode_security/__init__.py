@@ -29,18 +29,13 @@ from homeassistant.util import dt as dt_util
 
 from . import snapshot
 from .const import (
-    CONF_ENABLE_EVENTS,
     CONF_POLLING,
-    CONF_POLLING_INTERVAL,
-    CONF_RETRY_COUNT,
     CONF_SNAPSHOT_RETENTION_DAYS,
-    DEFAULT_ENABLE_EVENTS,
-    DEFAULT_POLLING_INTERVAL,
-    DEFAULT_RETRY_COUNT,
     DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
     LOGGER,
 )
+from .helpers import setup_options
 from .services import setup_services
 
 if TYPE_CHECKING:
@@ -126,9 +121,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     username = entry.data[CONF_USERNAME]
     password = entry.data[CONF_PASSWORD]
     polling = entry.data[CONF_POLLING]
-    polling_interval = entry.data.get(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL)
-    enable_events = entry.data.get(CONF_ENABLE_EVENTS, DEFAULT_ENABLE_EVENTS)
-    retry_count = entry.data.get(CONF_RETRY_COUNT, DEFAULT_RETRY_COUNT)
+    options = setup_options(entry.options, entry.data)
 
     # For previous config entries where unique_id is None
     if entry.unique_id is None:
@@ -190,9 +183,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.runtime_data = AbodeSystem(
         abode_client,
         polling,
-        polling_interval=polling_interval,
-        enable_events=enable_events,
-        retry_count=retry_count,
+        polling_interval=options.polling_interval,
+        enable_events=options.enable_events,
+        retry_count=options.retry_count,
     )
 
     # Set the Home Assistant event loop for thread-safe callback execution
