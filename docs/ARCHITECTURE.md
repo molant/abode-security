@@ -102,7 +102,20 @@ The `abode/` directory is a vendored fork of `jaraco.abode`. Fork lineage, inten
 
 ### Platforms
 
-Standard HA platform modules (`alarm_control_panel.py`, `sensor.py`, `binary_sensor.py`, `switch.py`, `lock.py`, `cover.py`, `light.py`, `camera.py`). `entity.py` hosts base classes (`AbodeEntity`, `AbodeDevice`). `models.py` defines `AbodeSystem` (runtime holder for the client + event controller + stats) and event-filter helpers.
+Standard HA platform modules (`alarm_control_panel.py`, `sensor.py`, `binary_sensor.py`, `switch.py`, `lock.py`, `cover.py`, `light.py`, `camera.py`). `entity.py` hosts base classes (`AbodeEntity`, `AbodeDevice`). `models.py` defines `AbodeSystem` (the per-account runtime, see below) and event-filter helpers.
+
+### Shared and per-account runtime (`shared_runtime.py`)
+
+Runtime state is split in two:
+
+- **Per account**, on `entry.runtime_data` (`AbodeSystem`): the client with its polling and event settings, and the schedule stack (`clock`, `schedule_clock`, `mode_changer`, `schedule_manager`).
+- **Shared by every account**, in `hass.data[DATA_SHARED]` (`SharedRuntime`): the `ActionManager`, the `ActionTriggerCoordinator`, the `ConfigStore`, the `MigrationsStore`, the daily snapshot purge timer's unsubscribe, and `entry_ids`, the set of entries holding a reference.
+
+`async_setup_entry` calls `async_acquire_shared`, which builds the runtime on first use and otherwise adds the entry's id. Every teardown path ends in `async_release_shared`, which removes the id; the release that empties the set stops the coordinator, cancels the purge timer and drops `DATA_SHARED`. The stop and the cancel go through `_async_teardown_step` / `_teardown_step`, so one failure cannot skip the rest. Both functions hold `DATA_SHARED_LOCK`, so two entries set up concurrently build one runtime, and a release cannot tear it down while an acquire is part-way through building it. Releasing an id that holds no reference is a no-op, which keeps the teardown helper idempotent.
+
+Readers of shared objects (`websocket_api`, `services`) use `hass.data.get(DATA_SHARED)` and treat `None` as "not loaded". Readers of per-account objects that have no entry to go on (the schedules and mode-changer WebSocket commands) use `helpers.sole_loaded_system`, which answers only when exactly one entry is loaded. The frontend registration keys (`DATA_FRONTEND_REGISTERED`, `DATA_FRONTEND_LOCK`) stay separate top-level keys, so dropping the shared runtime cannot reset them.
+
+`MigrationsStore` (`.storage/abode_security_migrations`, `{"done": [...]}`) records one-shot storage migrations so each runs once per instance, whichever account loads first: `schedules` (the legacy schedules file imported into the first account's store) and `retention` (the creating entry's legacy retention option copied into the `ConfigStore`). Malformed data is treated as empty. Its `lock` serializes the schedules import across accounts loading at once.
 
 ### Services (`services.py`, `services.yaml`)
 
@@ -349,14 +362,14 @@ Both deferrals go through it, because `async_reconcile_on_startup` had the same 
 
 Every step in the helper runs through `_async_teardown_step`, which logs instead of raising. `Client.logout()` only swallows `ClientError`/`OSError`, so a 4xx — a 429 from the rate-limited API being the realistic one — would otherwise abort the rest of the teardown, and on the `async_remove_entry` path that abort is invisible: HA swallows the exception and deletes the entry regardless, leaving the ghost runtime with one ERROR line and no exit short of a restart. `CancelledError` is a `BaseException` and is not caught, so HA shutdown still propagates as before.
 
-The daily snapshot purge timer and the action trigger coordinator belong to the shared runtime, not to the entry. The helper's last step releases the entry's reference (`async_release_shared`), and the release that drops the last reference stops the coordinator and cancels the purge timer. Neither is registered with `entry.async_on_unload`, which HA runs only on a successful unload, so the remove-after-`FAILED_UNLOAD` path reaches them through the same release.
+The daily snapshot purge timer and the action trigger coordinator belong to the shared runtime (see [Shared and per-account runtime](#shared-and-per-account-runtime-shared_runtimepy)), and the helper's last step releases the entry's reference. Neither is registered with `entry.async_on_unload`, which HA runs only on a successful unload, so the remove-after-`FAILED_UNLOAD` path reaches them through the same release.
 
 Two consequences of the wider in-flight window are known and **not** addressed here:
 
 - **A cancelled arm loses its anchor while the panel keeps arming.** `last_armed_at` is persisted only after confirmation returns, but the mode change was already sent and Abode takes ~60 s regardless of whether anyone is still waiting. Cancel inside that window and the store keeps `last_armed_at = None`, so the next setup's `async_reconcile_on_startup` skips the pair (it only considers pairs with an anchor) and no disarm is registered; the panel stays in Home until the next day's arm edge takes the `already_home` path. This was already true of HA shutdown, which has always cancelled the poll — extending it to config-entry unload makes it deterministic rather than incidental. Persisting the anchor optimistically and clearing it on `RetryExhausted` would fix it, but it would also make `derive_state` report `ARMED` throughout the confirmation window, which changes what the manual-override listener and the WS list see; that is a larger behaviour change than #201 called for. The narrower variant — catch `CancelledError`, persist, re-raise — avoids that but is worse in a different way: `SchedulesStore.async_update` is an immediate, non-debounced `Store.async_save`, so it would mean awaiting real disk I/O from inside a cancellation handler during entry unload, reintroducing the late store write this change exists to eliminate and extending unload by the length of that write. The failure direction is also the safe one — the panel stays armed rather than unarmed.
 - If the *user* manually arms Home during the confirmation poll, the pair now reports **both** `schedule_skipped` with `reason=already_home` and `schedule_fired` — since #212 the arm's own path and the adoption path both fire for that one physical situation. `_arm_impl` proceeded because the panel read `disarmed`, so the remembered mode is `disarmed`, and the user's arm carries a foreign context: the edge into Home is genuine as far as the listener can tell. Only the events double up; `_set_disarm_handle` cancels whichever timer it replaces, so exactly one disarm survives and it is at the right instant. See the adoption section's overlap note above.
 
-`HAClock`, `HAScheduleClock`, `HAModeChanger` and the `ScheduleManager` are built per entry in `async_setup_entry` and kept on that entry's `AbodeSystem` (`entry.runtime_data`) as `clock`, `schedule_clock`, `mode_changer` and `schedule_manager`.
+`HAClock`, `HAScheduleClock`, `HAModeChanger` and the `ScheduleManager` are built per entry in `async_setup_entry`; where they are kept is in [Shared and per-account runtime](#shared-and-per-account-runtime-shared_runtimepy).
 
 ```mermaid
 flowchart LR
@@ -586,6 +599,7 @@ abode-security/
 │   ├── services.py / services.yaml
 │   ├── config_flow.py / config_store.py
 │   ├── action_manager.py / action_trigger.py
+│   ├── shared_runtime.py        # SharedRuntime, reference counting, migrations marker
 │   ├── websocket_api.py
 │   ├── diagnostics.py
 │   ├── www/                     # Built panel artifacts
