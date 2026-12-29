@@ -16,6 +16,8 @@ from custom_components.abode_security.abode.exceptions import (
 from custom_components.abode_security.abode.helpers.errors import MFA_CODE_REQUIRED
 from custom_components.abode_security.const import (
     CONF_POLLING,
+    CONF_POLLING_INTERVAL,
+    CONF_RETRY_COUNT,
     CONF_SNAPSHOT_RETENTION_DAYS,
     DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
@@ -391,3 +393,99 @@ async def test_options_flow_persists_snapshot_retention(hass: HomeAssistant) -> 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     # NumberSelector returns float; 60 == 60.0 so both pass.
     assert entry.options[CONF_SNAPSHOT_RETENTION_DAYS] == 60
+
+
+async def test_options_flow_defaults_fall_back_to_entry_data(
+    hass: HomeAssistant,
+) -> None:
+    """The form pre-fills the values an entry without options actually runs with."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_USERNAME: "user@email.com",
+            CONF_PASSWORD: "password",
+            CONF_POLLING_INTERVAL: 45,
+            CONF_RETRY_COUNT: 2,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    defaults = {
+        (k.schema if hasattr(k, "schema") else k): k.default()
+        for k in result["data_schema"].schema
+    }
+    assert defaults[CONF_POLLING_INTERVAL] == 45
+    assert defaults[CONF_RETRY_COUNT] == 2
+
+
+async def test_options_flow_reloads_entry_on_save(hass: HomeAssistant) -> None:
+    """Saving the options dialog reloads the entry so new values apply at once."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_USERNAME: "user@email.com", CONF_PASSWORD: "password"},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    with patch.object(
+        hass.config_entries, "async_schedule_reload"
+    ) as mock_schedule_reload:
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input={CONF_POLLING_INTERVAL: 60}
+        )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    mock_schedule_reload.assert_called_once_with(entry.entry_id)
+
+
+async def test_options_flow_skips_reload_for_live_options(
+    hass: HomeAssistant,
+) -> None:
+    """Options read live (retention, debug logging) save without a reload."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_USERNAME: "user@email.com",
+            CONF_PASSWORD: "password",
+            CONF_POLLING_INTERVAL: 45,
+        },
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    with patch.object(
+        hass.config_entries, "async_schedule_reload"
+    ) as mock_schedule_reload:
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"],
+            user_input={CONF_POLLING_INTERVAL: 45, CONF_SNAPSHOT_RETENTION_DAYS: 60},
+        )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_SNAPSHOT_RETENTION_DAYS] == 60
+    mock_schedule_reload.assert_not_called()
+
+
+async def test_options_flow_skips_reload_when_setup_value_is_unchanged(
+    hass: HomeAssistant,
+) -> None:
+    """60 -> 60.5 truncates to the same setup value, so it saves without a reload."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_USERNAME: "user@email.com", CONF_PASSWORD: "password"},
+        options={CONF_POLLING_INTERVAL: 60.0},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    with patch.object(
+        hass.config_entries, "async_schedule_reload"
+    ) as mock_schedule_reload:
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input={CONF_POLLING_INTERVAL: 60.5}
+        )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    mock_schedule_reload.assert_not_called()
