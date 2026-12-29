@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+import math
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from homeassistant.helpers.storage import Store
+
+from .const import DEFAULT_SNAPSHOT_RETENTION_DAYS
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -17,7 +20,32 @@ STORAGE_VERSION = 1
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "debounce_seconds": 1.0,
+    "snapshot_retention_days": DEFAULT_SNAPSHOT_RETENTION_DAYS,
 }
+
+MIN_SNAPSHOT_RETENTION_DAYS = 1
+MAX_SNAPSHOT_RETENTION_DAYS = 365
+
+
+def valid_retention_days(value: Any) -> TypeGuard[int | float]:
+    """Return whether value is a whole number of days in the allowed range."""
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value == int(value)
+        and MIN_SNAPSHOT_RETENTION_DAYS <= value <= MAX_SNAPSHOT_RETENTION_DAYS
+    )
+
+
+def _validate(key: str, value: Any) -> None:
+    if key not in DEFAULT_CONFIG:
+        raise ValueError(f"Unknown configuration key: {key}")
+    if key == "snapshot_retention_days" and not valid_retention_days(value):
+        raise ValueError(
+            f"snapshot_retention_days must be a whole number from "
+            f"{MIN_SNAPSHOT_RETENTION_DAYS} to {MAX_SNAPSHOT_RETENTION_DAYS}"
+        )
 
 
 class ConfigStore:
@@ -65,10 +93,9 @@ class ConfigStore:
             The updated configuration
 
         Raises:
-            ValueError: If the key is not a valid configuration key
+            ValueError: If the key is unknown or the value is out of range
         """
-        if key not in DEFAULT_CONFIG:
-            raise ValueError(f"Unknown configuration key: {key}")
+        _validate(key, value)
 
         self._config[key] = value
         await self.async_save()
@@ -84,11 +111,10 @@ class ConfigStore:
             The updated configuration
 
         Raises:
-            ValueError: If any key is not a valid configuration key
+            ValueError: If any key is unknown or any value is out of range
         """
-        for key in kwargs:
-            if key not in DEFAULT_CONFIG:
-                raise ValueError(f"Unknown configuration key: {key}")
+        for key, value in kwargs.items():
+            _validate(key, value)
 
         self._config.update(kwargs)
         await self.async_save()

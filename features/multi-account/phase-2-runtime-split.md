@@ -131,17 +131,17 @@ async def async_release_shared(hass: HomeAssistant, entry_id: str) -> None: ...
 
 ### Sub-Phase C: Snapshot retention becomes shared
 
-- [ ] `config_store.py`: `DEFAULT_CONFIG` gains `"snapshot_retention_days": DEFAULT_SNAPSHOT_RETENTION_DAYS`. `async_set` and `async_update` raise `ValueError` for values outside 1–365, as they do for unknown keys.
-- [ ] Retention migration in `async_acquire_shared`, run once on creation: if `"retention"` is not done, copy `entry.options.get(CONF_SNAPSHOT_RETENTION_DAYS)` from the creating entry into the `ConfigStore` when it is an int, then mark done. Leave `entry.options` as it is (downgrade safety).
-- [ ] Move the purge timer into `async_acquire_shared`. Its callback reads `config_store.get_config()["snapshot_retention_days"]` at each run, not at registration, so a change through `config/set` applies at the next run without a reload. Keep the startup run, started with `hass.async_create_background_task` (the runtime outlives any one entry). Store the unsubscribe only in `SharedRuntime.unsub_purge`, not `entry.async_on_unload`.
-- [ ] `config_flow.py` options step: remove the `snapshot_retention_days` field. Remove its strings from `strings.json` and `translations/en.json`. Keep `CONF_SNAPSHOT_RETENTION_DAYS` in `const.py`; the migration reads it.
-- [ ] `websocket_config_get` returns `snapshot_retention_days`. `websocket_config_set`'s schema accepts it as `vol.All(int, vol.Range(min=1, max=365))`, optional alongside `debounce_seconds`.
+- [x] `config_store.py`: `DEFAULT_CONFIG` gains `"snapshot_retention_days": DEFAULT_SNAPSHOT_RETENTION_DAYS`. `async_set` and `async_update` raise `ValueError` for values outside 1–365, as they do for unknown keys.
+- [x] Retention migration in `async_acquire_shared`, run once on creation: if `"retention"` is not done, copy `entry.options.get(CONF_SNAPSHOT_RETENTION_DAYS)` from the creating entry into the `ConfigStore` when it is a whole number from 1 to 365, then mark done. The options flow's `NumberSelector` stored it as a float (`7.0`), so a whole float counts. Leave `entry.options` as it is (downgrade safety); the options step also carries the key over when it saves, since `async_create_entry(data=...)` replaces the options.
+- [x] Move the purge timer into `async_acquire_shared`. Its callback reads `config_store.get_config()["snapshot_retention_days"]` at each run, not at registration, so a change through `config/set` applies at the next run without a reload. Keep the startup run, started with `hass.async_create_background_task` (the runtime outlives any one entry). Store the unsubscribe only in `SharedRuntime.unsub_purge`, not `entry.async_on_unload`.
+- [x] `config_flow.py` options step: remove the `snapshot_retention_days` field. Remove its strings from `strings.json` and `translations/en.json`. Keep `CONF_SNAPSHOT_RETENTION_DAYS` in `const.py`; the migration reads it.
+- [x] `websocket_config_get` returns `snapshot_retention_days`. `websocket_config_set`'s schema accepts it as `vol.All(int, vol.Range(min=1, max=365))`, optional alongside `debounce_seconds`.
 
 #### Tests
-- [ ] Creating the shared runtime with an entry whose options hold `snapshot_retention_days: 7` → `ConfigStore` returns 7 and the marker is set. A second creation (simulate restart: tear down, acquire again with options holding 14) keeps 7.
-- [ ] `config/set` with 0 or 366 returns an error. With 10 it persists, and the next purge run (fire the interval with `async_fire_time_changed`) passes `retention_days=10` to `_purge_old_sync` (patch it and assert the argument).
-- [ ] `test_config_flow.py`: replace `test_options_flow_includes_snapshot_retention` and `test_options_flow_persists_snapshot_retention` with one test asserting the options form schema has no `snapshot_retention_days` key.
-- [ ] `test_init.py`: rewrite `test_purge_task_uses_configured_retention` to set 60 through `ConfigStore.async_set("snapshot_retention_days", 60)` instead of `entry.options`. Its assertion (`retention_days == 60`) stays.
+- [x] Creating the shared runtime with an entry whose options hold `snapshot_retention_days: 7` → `ConfigStore` returns 7 and the marker is set. A second creation (simulate restart: tear down, acquire again with options holding 14) keeps 7.
+- [x] `config/set` with 0 or 366 returns an error. With 10 it persists, and the next purge run (fire the interval with `async_fire_time_changed`) passes `retention_days=10` to `_purge_old_sync` (patch it and assert the argument).
+- [x] `test_config_flow.py`: replace `test_options_flow_includes_snapshot_retention` and `test_options_flow_persists_snapshot_retention` with one test asserting the options form schema has no `snapshot_retention_days` key.
+- [x] `test_init.py`: rewrite `test_purge_task_uses_configured_retention` to set 60 through `ConfigStore.async_set("snapshot_retention_days", 60)` instead of `entry.options`. Its assertion (`retention_days == 60`) stays.
 
 ### Sub-Phase D: Docs
 

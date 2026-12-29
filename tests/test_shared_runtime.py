@@ -9,6 +9,7 @@ import pytest
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.abode_security.config_store import ConfigStore
 from custom_components.abode_security.const import DOMAIN
 from custom_components.abode_security.shared_runtime import (
     DATA_SHARED,
@@ -170,3 +171,49 @@ class TestMigrationsStore:
 
         assert not store.is_done("schedules")
         assert "migrations" in caplog.text
+
+
+class TestRetentionMigration:
+    """snapshot_retention_days moves from entry.options to the ConfigStore once."""
+
+    async def test_options_value_copied_once(self, hass: HomeAssistant) -> None:
+        entry = _entry(hass, options={"snapshot_retention_days": 7.0})
+        shared = await async_acquire_shared(hass, entry)
+
+        assert shared.config_store.get_config()["snapshot_retention_days"] == 7
+        assert shared.migrations.is_done("retention")
+        assert entry.options == {"snapshot_retention_days": 7.0}
+
+        # Restart: the runtime is rebuilt and the options now say 14.
+        await async_release_shared(hass, entry.entry_id)
+        hass.config_entries.async_update_entry(
+            entry, options={"snapshot_retention_days": 14}
+        )
+        shared = await async_acquire_shared(hass, entry)
+
+        assert shared.config_store.get_config()["snapshot_retention_days"] == 7
+        await async_release_shared(hass, entry.entry_id)
+
+    @pytest.mark.parametrize("value", [None, "7", 0, 400, float("nan")])
+    async def test_unusable_options_value_keeps_the_default(
+        self, hass: HomeAssistant, value: object
+    ) -> None:
+        options = {} if value is None else {"snapshot_retention_days": value}
+        shared = await async_acquire_shared(hass, _entry(hass, options=options))
+
+        assert shared.config_store.get_config()["snapshot_retention_days"] == 30
+        assert shared.migrations.is_done("retention")
+        await async_release_shared(hass, next(iter(shared.entry_ids)))
+
+
+class TestConfigStoreRetention:
+    @pytest.mark.parametrize("days", [0, 366])
+    async def test_out_of_range_rejected(self, hass: HomeAssistant, days: int) -> None:
+        store = ConfigStore(hass)
+        await store.async_load()
+
+        with pytest.raises(ValueError, match="snapshot_retention_days"):
+            await store.async_set("snapshot_retention_days", days)
+        with pytest.raises(ValueError, match="snapshot_retention_days"):
+            await store.async_update(snapshot_retention_days=days)
+        assert store.get_config()["snapshot_retention_days"] == 30
