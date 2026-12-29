@@ -31,6 +31,7 @@ from . import snapshot
 from .const import (
     CONF_POLLING,
     CONF_SNAPSHOT_RETENTION_DAYS,
+    DATA_FRONTEND_LOCK,
     DATA_FRONTEND_REGISTERED,
     DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
@@ -97,50 +98,60 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
     Runs from entry setup rather than async_setup because the manifest declares
     no dependency on http/frontend. The panel is never removed on unload.
     """
-    if hass.data.get(DATA_FRONTEND_REGISTERED):
-        return
+    # HA sets up a domain's entries concurrently; the static step awaits, so
+    # without the lock two accounts could both pass its check.
+    async with hass.data.setdefault(DATA_FRONTEND_LOCK, asyncio.Lock()):
+        await _async_register_frontend_steps(hass)
+
+
+async def _async_register_frontend_steps(hass: HomeAssistant) -> None:
+    """Run each registration step that has not succeeded yet."""
+    # Each step is tracked on its own: HA re-adds a static route on every call,
+    # so a retry after a panel failure must not register the route twice.
+    done: set[str] = hass.data.setdefault(DATA_FRONTEND_REGISTERED, set())
+    panel_url = "/abode_security_panel"
 
     # Note: This may fail in test environments where http/frontend aren't available
     try:
-        from homeassistant.components.http.server import StaticPathConfig
+        if "static" not in done:
+            from homeassistant.components.http.server import StaticPathConfig
 
-        panel_url = "/abode_security_panel"
+            await hass.http.async_register_static_paths(
+                [
+                    StaticPathConfig(
+                        url_path=panel_url,
+                        path=str(Path(__file__).parent / "www"),
+                        cache_headers=False,  # Disable caching during development
+                    )
+                ]
+            )
+            done.add("static")
 
-        # Register static path for panel JavaScript
-        await hass.http.async_register_static_paths(
-            [
-                StaticPathConfig(
-                    url_path=panel_url,
-                    path=str(Path(__file__).parent / "www"),
-                    cache_headers=False,  # Disable caching during development
-                )
-            ]
-        )
+        if "panel" not in done:
+            # Local import: tests patch it at its source module.
+            from homeassistant.components.frontend import (
+                async_register_built_in_panel,
+            )
 
-        # Local import: tests patch it at its source module.
-        from homeassistant.components.frontend import async_register_built_in_panel
-
-        async_register_built_in_panel(
-            hass,
-            "custom",
-            sidebar_title="Abode",
-            sidebar_icon="mdi:shield-home",
-            frontend_url_path="abode_security",
-            config={
-                "_panel_custom": {
-                    "name": "abode-configuration-panel",
-                    "module_url": f"{panel_url}/abode-security-panel.js",
-                }
-            },
-            require_admin=False,
-        )
-        LOGGER.debug("Registered Abode frontend panel")
+            async_register_built_in_panel(
+                hass,
+                "custom",
+                sidebar_title="Abode",
+                sidebar_icon="mdi:shield-home",
+                frontend_url_path="abode_security",
+                config={
+                    "_panel_custom": {
+                        "name": "abode-configuration-panel",
+                        "module_url": f"{panel_url}/abode-security-panel.js",
+                    }
+                },
+                require_admin=False,
+            )
+            done.add("panel")
+            LOGGER.debug("Registered Abode frontend panel")
     except Exception as ex:
         # Panel registration is optional - don't fail setup if it fails
         LOGGER.warning("Could not register frontend panel: %s", ex)
-        return
-
-    hass.data[DATA_FRONTEND_REGISTERED] = True
 
 
 async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
