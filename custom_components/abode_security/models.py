@@ -21,6 +21,10 @@ from .const import (
 
 if TYPE_CHECKING:
     from .abode.client import Client as AbodeClient
+    from .scheduling.clock import HAClock
+    from .scheduling.manager import ScheduleManager
+    from .scheduling.mode_changer import HAModeChanger
+    from .scheduling.scheduler import HAScheduleClock
 
 # Configuration Presets
 POLLING_PRESETS = {
@@ -191,6 +195,10 @@ class AbodeSystem:
     test_mode_supported: bool = field(default=True, init=False)
     cms_settings_supported: bool = field(default=True, init=False)
     cms_settings_cache: dict = field(default_factory=dict, init=False)
+    schedule_manager: ScheduleManager | None = None
+    mode_changer: HAModeChanger | None = None
+    clock: HAClock | None = None
+    schedule_clock: HAScheduleClock | None = None
 
     def __post_init__(self) -> None:
         """Initialize smart polling and event filter after dataclass init."""

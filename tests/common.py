@@ -1,9 +1,11 @@
 """Common methods used across tests for Abode Security."""
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
@@ -11,6 +13,38 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.abode_security import DOMAIN
 from custom_components.abode_security.const import CONF_POLLING
+from custom_components.abode_security.shared_runtime import (
+    DATA_SHARED,
+    MigrationsStore,
+    SharedRuntime,
+)
+
+
+def install_shared_runtime(
+    hass: HomeAssistant, *, action_manager, config_store, trigger
+) -> SharedRuntime:
+    """Put a SharedRuntime in hass.data without setting up an entry."""
+    shared = SharedRuntime(
+        action_manager=action_manager,
+        trigger=trigger,
+        config_store=config_store,
+        migrations=MigrationsStore(hass),
+        unsub_purge=None,
+    )
+    hass.data[DATA_SHARED] = shared
+    return shared
+
+
+def install_loaded_entry(
+    hass: HomeAssistant, *, schedule_manager=None, mode_changer=None
+) -> MockConfigEntry:
+    """Add a LOADED entry whose runtime_data carries only the schedule stack."""
+    entry = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED)
+    entry.add_to_hass(hass)
+    entry.runtime_data = SimpleNamespace(
+        schedule_manager=schedule_manager, mode_changer=mode_changer
+    )
+    return entry
 
 
 def load_fixture(filename: str, integration: str = "abode_security") -> str:  # noqa: ARG001

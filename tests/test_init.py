@@ -38,6 +38,7 @@ from custom_components.abode_security.const import (
 )
 from custom_components.abode_security.scheduling.manager import ScheduleManager
 from custom_components.abode_security.services import SERVICE_SETTINGS
+from custom_components.abode_security.shared_runtime import DATA_SHARED
 
 from .common import setup_platform
 
@@ -468,7 +469,10 @@ async def test_failed_platform_unload_leaves_runtime_intact(
     covers the gate.
     """
     mock_entry = await setup_platform(hass, ALARM_DOMAIN)
-    runtime_before = dict(hass.data[DOMAIN])
+    shared_before = hass.data[DATA_SHARED]
+    holders_before = set(shared_before.entry_ids)
+    schedule_manager_before = mock_entry.runtime_data.schedule_manager
+    assert schedule_manager_before is not None
     assert hass.states.get("alarm_control_panel.test_alarm") is not None
 
     shutdown = AsyncMock()
@@ -490,10 +494,12 @@ async def test_failed_platform_unload_leaves_runtime_intact(
     mock_abode.cleanup.assert_not_called()
 
     # The entity the fix exists for is still alive, and so is everything it
-    # talks to — assert the whole mapping so a future pop added outside the
-    # guard cannot slip through.
+    # talks to — the entry still holds its shared reference and its own
+    # schedule manager.
     assert hass.states.get("alarm_control_panel.test_alarm") is not None
-    assert hass.data[DOMAIN] == runtime_before
+    assert hass.data[DATA_SHARED] is shared_before
+    assert shared_before.entry_ids == holders_before
+    assert mock_entry.runtime_data.schedule_manager is schedule_manager_before
     assert hass.config_entries.async_get_entry(mock_entry.entry_id) is not None
     assert mock_entry.runtime_data is not None
 
@@ -527,13 +533,10 @@ async def test_removing_an_entry_after_a_failed_unload_tears_the_runtime_down(
     mock_abode.events.stop.assert_called_once()
     mock_abode.logout.assert_called_once()
     mock_abode.cleanup.assert_called_once()
-    for key in ("schedule_manager", "action_trigger", "config_store"):
-        assert key not in hass.data[DOMAIN]
+    assert DATA_SHARED not in hass.data
 
-    # The daily purge timer is registered with entry.async_on_unload, and HA
-    # runs those callbacks only on a successful unload — never on this path —
-    # so the teardown has to cancel it or it keeps firing against the options
-    # of an entry that no longer exists.
+    # HA runs async_on_unload callbacks only on a successful unload — never on
+    # this path — so the shared-runtime release has to cancel the purge timer.
     purge_mock = AsyncMock(return_value=0)
     with patch("custom_components.abode_security.snapshot.async_purge_old", purge_mock):
         async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=25))
@@ -595,8 +598,7 @@ async def test_removing_an_entry_whose_setup_failed_late_is_safe(
     # Not just "it did not raise" — the teardown has to have run to completion.
     assert "Error calling entry remove callback" not in caplog.text
     mock_abode.cleanup.assert_called_once()
-    for key in ("schedule_manager", "action_trigger", "config_store"):
-        assert key not in hass.data[DOMAIN]
+    assert DATA_SHARED not in hass.data
 
 
 async def test_teardown_completes_when_the_abode_session_fails_to_close(
@@ -627,8 +629,7 @@ async def test_teardown_completes_when_the_abode_session_fails_to_close(
 
     # Everything after the failing step still ran.
     mock_abode.cleanup.assert_called_once()
-    for key in ("schedule_manager", "action_trigger", "config_store"):
-        assert key not in hass.data[DOMAIN]
+    assert DATA_SHARED not in hass.data
 
     purge_mock = AsyncMock(return_value=0)
     with patch("custom_components.abode_security.snapshot.async_purge_old", purge_mock):
