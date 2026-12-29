@@ -140,7 +140,7 @@ The job references `mock-abode` in the `docker compose up -d --build mock-abode`
 and `logs` commands. Confirm the service name hasn't drifted:
 
 ```bash
-grep -E "^  [a-z][a-z-]*:" docker compose.yml
+grep -E "^  [a-z][a-z-]*:" docker-compose.yml
 ```
 
 Must include `mock-abode`. The final `docker compose down` stops the

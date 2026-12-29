@@ -296,7 +296,7 @@ abode-security/
 │   ├── e2e-tests.yaml              # E2E tests (manual)
 │   └── validate.yaml                # HACS validation
 │
-├── docker compose.yml               # Dev environment
+├── docker-compose.yml               # Dev environment
 ├── playwright.config.ts             # E2E test configuration
 └── pyproject.toml                   # Python project configuration
 ```
@@ -344,10 +344,10 @@ curl -X POST http://localhost:8000/api/test/reset
 ### Development
 - **`ABODE_BASE_URL`**: Override Abode API base URL
   - Default: `https://my.goabode.com` (production)
-  - Dev: `http://mock-abode:8000` (set in docker compose.yml)
+  - Dev: `http://mock-abode:8000` (set in docker-compose.yml)
   - Production: Do not set (uses default)
 
-Set in `docker compose.yml`:
+Set in `docker-compose.yml`:
 ```yaml
 environment:
   - ABODE_BASE_URL=http://mock-abode:8000
@@ -740,7 +740,7 @@ abode-security/
 │   └── integration/                   # Integration tests with mock server
 ├── config/                            # Test HA config (committed)
 ├── scripts/                           # Dev scripts
-└── docker compose.yml                 # Dev environment
+└── docker-compose.yml                 # Dev environment
 ```
 
 ### Testing Approach
@@ -760,7 +760,7 @@ npm run test:e2e               # E2E browser tests
 
 - **`ABODE_BASE_URL`**: Override API URL for development
   - **Default**: `https://my.goabode.com` (production)
-  - **Dev**: `http://mock-abode:8000` (set in docker compose.yml)
+  - **Dev**: `http://mock-abode:8000` (set in docker-compose.yml)
   - **Production**: Never set (uses default)
 
 ### Working on Features
@@ -1040,7 +1040,7 @@ You now have:
 
 **Review periodically**:
 - Check dependencies for updates (npm, python packages)
-- Update Home Assistant version in docker compose.yml
+- Update Home Assistant version in docker-compose.yml
 - Review and improve test coverage
 
 ---

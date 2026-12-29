@@ -201,7 +201,7 @@ Look for:
 - Verify port 8123 isn't in use: `lsof -i :8123`
 
 **File changes not triggering reload**:
-- Check volume mount in docker compose.yml
+- Check volume mount in docker-compose.yml
 - Restart containers: `docker compose restart`
 
 **Can't access config/.storage/ files**:
