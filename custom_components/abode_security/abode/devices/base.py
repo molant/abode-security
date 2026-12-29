@@ -6,7 +6,6 @@ from ..exceptions import Exception
 from ..helpers import errors as ERROR
 from ..helpers import urls
 from ..state import Stateful
-from . import pkg
 from ._ancestry import iter_subclasses
 
 log = logging.getLogger(__name__)
@@ -149,7 +148,6 @@ class Device(Stateful):
     @classmethod
     def new(cls, state, client):
         """Create new device object for the given type."""
-        pkg.import_all()
         _log_registered_classes_once()
         try:
             type_tag = state['type_tag']

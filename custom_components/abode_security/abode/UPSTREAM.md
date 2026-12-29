@@ -20,6 +20,7 @@ These changes are deliberate and must not be reverted by a sync:
 - `keyring`-based credential persistence removed — HA owns config storage.
 - Synchronous HTTP (`requests`) replaced with `aiohttp.ClientSession`.
 - `lomond` WebSocket transport replaced with `aiohttp.ClientWebSocketResponse` (issue #61, Phase 3). SocketIO daemon thread folded into the HA event loop.
+- `devices/pkg.py` removed: its runtime folder scan and imports ran on the event loop (issue #323). `devices/__init__.py` imports the device modules by name instead.
 - `devices/binary_sensor.py` status mapping (issue #210):
   - `BinarySensor.is_reporting` added. Upstream has no per-device liveness
     signal, so `Offline` was folded into `is_on` as "clear" and a stale status
@@ -57,12 +58,13 @@ a source.
 
 ## Dynamic discovery surface
 
-`devices/base.py` calls `pkg.import_all()` which walks the `devices/`
-package and triggers concrete `Device` subclass registration via
-`_ancestry.iter_subclasses`. **Removing a device module without first
-checking the audit log will silently disable that device type.** Phase 1
-of the fork-modernization spec adds a log line capturing the registered
-class list; see that log before any module deletion.
+`devices/__init__.py` imports every device module by name, which
+registers each concrete `Device` subclass for `_ancestry.iter_subclasses`.
+A new device module must be added to that import list. **Removing a
+device module without first checking the audit log will silently disable
+that device type.** Phase 1 of the fork-modernization spec adds a log
+line capturing the registered class list; see that log before any module
+deletion.
 
 `Unknown(Device)` is a fallback class defined in `base.py`. The audit
 log filters it out (only modules other than `base` are logged); `base.py`
