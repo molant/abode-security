@@ -1,5 +1,5 @@
 ---
-status: pending
+status: done
 ---
 
 # Phase 2: Runtime split
@@ -72,7 +72,7 @@ docs/ARCHITECTURE.md             # update (ALREADY EXISTS): runtime section, tea
 ### Baseline Test Verification (before starting implementation)
 
 - [x] `./scripts/check.sh` passes. Read the whole output.
-- [ ] `uv run pytest -m integration` with the mock server running. Note the baseline.
+- [x] `uv run pytest -m integration` with the mock server running. Note the baseline. (118 passed.)
 - [x] `cd frontend && npm test` passes.
 
 ### Sub-Phase A: SharedRuntime and reference counting
@@ -145,18 +145,20 @@ async def async_release_shared(hass: HomeAssistant, entry_id: str) -> None: ...
 
 ### Sub-Phase D: Docs
 
-- [ ] `docs/ARCHITECTURE.md`: describe `SharedRuntime`, the reference counting and the lock. Update the teardown paragraphs to say the coordinator and purge timer stop when the **last** entry releases. Replace the sentence that calls `HAClock`, `HAScheduleClock`, `HAModeChanger` "domain-scoped (safe because `manifest.json` declares `single_config_entry: true`)" with their per-entry location. Add the migrations marker store.
+- [x] `docs/ARCHITECTURE.md`: describe `SharedRuntime`, the reference counting and the lock. Update the teardown paragraphs to say the coordinator and purge timer stop when the **last** entry releases. Replace the sentence that calls `HAClock`, `HAScheduleClock`, `HAModeChanger` "domain-scoped (safe because `manifest.json` declares `single_config_entry: true`)" with their per-entry location. Add the migrations marker store.
 
 ### Build Verification (required before marking phase complete)
 
-- [ ] `./scripts/check.sh`: zero errors. Read the whole output.
-- [ ] `uv run pytest -m integration`: no new failures compared with the baseline.
-- [ ] `cd frontend && npm test` passes.
-- [ ] Scan pytest output for `never awaited` and `Task was destroyed but it is pending` warnings. Either points at a teardown bug.
-- [ ] `grep -rnE 'hass\.data(\[DOMAIN\]|\.get\(DOMAIN|\.get\("abode_security"|\.setdefault\(DOMAIN)' custom_components/` returns nothing.
-- [ ] Mark `status: done` only after all of the above pass.
+- [x] `./scripts/check.sh`: zero errors. Read the whole output.
+- [x] `uv run pytest -m integration`: no new failures compared with the baseline.
+- [x] `cd frontend && npm test` passes.
+- [x] Scan pytest output for `never awaited` and `Task was destroyed but it is pending` warnings. Either points at a teardown bug. (The six `never awaited` warnings from `tests/test_entity_lifecycle.py`'s mocks are on the base commit too.)
+- [x] `grep -rnE 'hass\.data(\[DOMAIN\]|\.get\(DOMAIN|\.get\("abode_security"|\.setdefault\(DOMAIN)' custom_components/` returns nothing.
+- [x] Mark `status: done` only after all of the above pass.
 
 ### Manual Verification with MCP Tools
+
+Not run (Docker was unavailable); tracked in [`features/pending.md`](../pending.md#scheduling).
 
 - [ ] Dev instance: with an existing schedule created on `main` (create one first, before switching branches), run `shasum config/.storage/abode_security_schedules`, start this branch, and confirm the schedule still appears in the panel (browser MCP) and the checksum is unchanged. `config/.storage/abode_security_schedules.<entry_id>` exists.
 - [ ] Reload the integration twice. Schedules still listed, and the actions trigger still fires (use the panel's Test button on an action).
