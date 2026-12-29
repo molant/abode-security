@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import aiohttp
+from yarl import URL
 
 from . import settings
 from ._itertools import always_iterable
@@ -123,6 +124,15 @@ class ResponseWrapper:
         return str(self._body)
 
 
+class _Unauthorized(AuthenticationException):
+    """An API request rejected the credentials it actually used."""
+
+    def __init__(self, message, generation, response):
+        super().__init__((401, message))
+        self.generation = generation
+        self.response = response
+
+
 class Client:
     """Client to an Abode system."""
 
@@ -133,6 +143,8 @@ class Client:
         auto_login=False,
         get_devices=False,
         get_automations=False,
+        cookie_jar=None,
+        cookie_store=None,
     ):
         self._session = None
         self._token = None
@@ -150,6 +162,9 @@ class Client:
         self._automations = None
 
         self._cookies = {}
+        self._cookie_jar = cookie_jar
+        self._cookie_store = cookie_store
+        self._cookie_save_lock = asyncio.Lock()
 
         # Connection diagnostics
         self._connection_status = "disconnected"
@@ -161,6 +176,8 @@ class Client:
 
         # Auth and session health tracking
         self._auth_count = 0  # Total authentications
+        self._auth_generation = 0
+        self._auth_failure = None
         self._last_auth_time: datetime | None = None  # Last successful auth
         self._last_successful_request: datetime | None = (
             None  # Last successful API call
@@ -168,7 +185,6 @@ class Client:
         self._consecutive_failures = 0  # Track failures for session health
         self._session_recreate_count = 0  # Track session recreations
         self._session_created_time: datetime | None = None  # When session was created
-        self._session_max_age_seconds = 1800  # Recreate session every 30 minutes (well before 1h 30s server timeout)
 
         # Session swap synchronization (issue #3). All three are lazily
         # initialized in `_ensure_session_swap_primitives` because asyncio
@@ -195,10 +211,6 @@ class Client:
         # within the per-request 30 s timeout configured below.
         self._session_drain_timeout = 35.0
 
-        # Background task for proactive session monitoring
-        self._session_monitor_task: asyncio.Task | None = None
-        self._session_monitor_running = False
-
         # These will be initialized during async initialization
         self._initialized = False
         # Set by `cleanup()` to mark the client terminal so a stray request
@@ -215,13 +227,19 @@ class Client:
 
         # Create aiohttp session with cookies and timeout configuration
         timeout = aiohttp.ClientTimeout(total=30, connect=10, sock_read=10)
+        cookie_jar = self._cookie_jar
+        if cookie_jar is None:
+            cookie_jar = (
+                await self._cookie_store.async_load()
+                if self._cookie_store is not None
+                else aiohttp.CookieJar()
+            )
         connector = aiohttp.TCPConnector(limit=10, limit_per_host=5)
-        self._session = aiohttp.ClientSession(timeout=timeout, connector=connector)
+        self._session = aiohttp.ClientSession(
+            timeout=timeout, connector=connector, cookie_jar=cookie_jar
+        )
         self._session_created_time = datetime.now()
         self._initialized = True
-
-        # Start background session monitor task
-        self._start_session_monitor()
 
         if self._auto_login:
             await self.login()
@@ -250,8 +268,6 @@ class Client:
         client is terminal: `_closed` blocks new requests so a late caller
         can't silently allocate a fresh session.
         """
-        self._stop_session_monitor()
-
         self._ensure_session_swap_primitives()
         assert self._session_swap_lock is not None
         assert self._session_ready is not None
@@ -323,10 +339,14 @@ class Client:
         if not isinstance(password, str):
             raise AuthenticationException(errors.PASSWORD)
 
+        cookie_jar = self._session.cookie_jar
+        saved_uuid = cookie_jar.filter_cookies(URL(urls.BASE)).get("uuid")
         login_data = {
             "id": username,
             "password": password,
-            "uuid": self._cookies.get("uuid") or str(uuid.uuid1()),
+            "uuid": (
+                saved_uuid.value if saved_uuid else self._cookies.get("uuid")
+            ) or str(uuid.uuid1()),
         }
 
         if mfa_code is not None:
@@ -338,6 +358,12 @@ class Client:
         ) as response:
             await AuthenticationException.raise_for(response)
             response_object = await response.json()
+
+        saved_uuid = cookie_jar.filter_cookies(URL(urls.BASE)).get("uuid")
+        self._cookies["uuid"] = saved_uuid.value if saved_uuid else login_data["uuid"]
+        if not saved_uuid:
+            cookie_jar.update_cookies({"uuid": self._cookies["uuid"]}, URL(urls.BASE))
+        await self._save_cookies()
 
         # Check for multi-factor authentication
         if "mfa_type" in response_object:
@@ -360,12 +386,12 @@ class Client:
         self._user = response_object["user"]
         self._oauth_token = oauth_response_object["access_token"]
 
-        # Update cookies
-        if "uuid" in login_data:
-            self._cookies["uuid"] = login_data["uuid"]
+        await self._save_cookies()
 
         # Track authentication
         self._auth_count += 1
+        self._auth_generation += 1
+        self._auth_failure = None
         self._last_auth_time = datetime.now()
         self._consecutive_failures = 0
 
@@ -377,6 +403,12 @@ class Client:
             await self._sync_socketio_cookies()
         except Exception as exc:
             log.warning("Failed to sync cookies after login: %s", exc)
+
+    async def _save_cookies(self):
+        if self._cookie_store is None:
+            return
+        async with self._cookie_save_lock:
+            await self._cookie_store.async_save(self._session.cookie_jar)
 
     async def logout(self):
         """Explicit Abode logout."""
@@ -417,6 +449,35 @@ class Client:
             self._inflight_zero_event = asyncio.Event()
             if self._inflight_requests == 0:
                 self._inflight_zero_event.set()
+
+    async def _reauthenticate(self, generation):
+        """Refresh rejected credentials once, sharing the result with waiters."""
+        self._ensure_session_swap_primitives()
+        assert self._session_swap_lock is not None
+        assert self._session_ready is not None
+        async with self._session_swap_lock:
+            if self._closed:
+                raise Exception(errors.REQUEST)
+            if generation != self._auth_generation:
+                if self._token:
+                    return
+                if self._auth_failure is not None:
+                    raise self._auth_failure
+
+            self._session_ready.clear()
+            try:
+                await self.login()
+            except builtins.Exception as exc:
+                self._token = None
+                self._oauth_token = None
+                self._auth_generation += 1
+                self._auth_failure = exc
+                raise
+            else:
+                self._auth_generation += 1
+                self._auth_failure = None
+            finally:
+                self._session_ready.set()
 
     async def _recreate_session(self):
         """Recreate aiohttp session, draining in-flight requests first.
@@ -466,6 +527,7 @@ class Client:
                     self._inflight_requests = 0
                     self._inflight_zero_event.set()
 
+                cookie_jar = self._session.cookie_jar if self._session else None
                 if self._session:
                     try:
                         await self._session.close()
@@ -476,7 +538,7 @@ class Client:
                 timeout = aiohttp.ClientTimeout(total=30, connect=10, sock_read=10)
                 connector = aiohttp.TCPConnector(limit=10, limit_per_host=5)
                 self._session = aiohttp.ClientSession(
-                    timeout=timeout, connector=connector
+                    timeout=timeout, connector=connector, cookie_jar=cookie_jar
                 )
                 self._session_created_time = datetime.now()
 
@@ -508,22 +570,6 @@ class Client:
                 log.warning(
                     "Failed to sync cookies after session recreation: %s", exc
                 )
-
-    def _start_session_monitor(self):
-        """Start background task to monitor session age and recreate proactively."""
-        if self._session_monitor_running:
-            return
-
-        self._session_monitor_running = True
-        try:
-            # get_running_loop is the right primitive here: this is only ever
-            # called from an async context (_async_initialize).
-            loop = asyncio.get_running_loop()
-            self._session_monitor_task = loop.create_task(self._session_monitor_loop())
-            log.debug("Session monitor background task started")
-        except RuntimeError as exc:
-            log.warning("Could not start session monitor: %s", exc)
-            self._session_monitor_running = False
 
     async def _handle_empty_response_and_retry(
         self,
@@ -559,65 +605,6 @@ class Client:
                 "Session recreation or %s fetch retry failed: %s", context, exc
             )
         return None
-
-    def _stop_session_monitor(self):
-        """Stop background session monitor task."""
-        if not self._session_monitor_running:
-            return
-
-        self._session_monitor_running = False
-        if self._session_monitor_task:
-            self._session_monitor_task.cancel()
-            log.debug("Session monitor background task stopped")
-
-    async def _session_monitor_loop(self):
-        """Background task that proactively recreates sessions before server timeout.
-
-        This runs independently of API requests, so it works even when using SocketIO
-        events without polling. The Abode server closes idle connections after 3630 seconds,
-        so we proactively recreate the session every 1800 seconds (30 minutes).
-        """
-        monitor_interval = 60  # Check session age every 60 seconds
-
-        try:
-            while self._session_monitor_running:
-                try:
-                    await asyncio.sleep(monitor_interval)
-
-                    if not self._session_monitor_running:
-                        break
-
-                    # Check if session is getting too old
-                    if self._session_created_time:
-                        session_age = (
-                            datetime.now() - self._session_created_time
-                        ).total_seconds()
-
-                        if session_age > self._session_max_age_seconds:
-                            log.warning(
-                                "Background monitor: Session age (%d seconds) exceeds max age (%d seconds) - recreating",
-                                int(session_age),
-                                self._session_max_age_seconds,
-                            )
-                            await self._recreate_session()
-                        else:
-                            log.debug(
-                                "Background monitor: Session age %d seconds (max %d)",
-                                int(session_age),
-                                self._session_max_age_seconds,
-                            )
-
-                except asyncio.CancelledError:
-                    log.debug("Session monitor loop cancelled")
-                    break
-                except Exception as exc:
-                    log.warning("Error in session monitor loop: %s", exc)
-                    # Continue monitoring even if there's an error
-                    await asyncio.sleep(monitor_interval)
-
-        finally:
-            log.debug("Session monitor loop exited")
-            self._session_monitor_running = False
 
     async def refresh(self):
         """Do a full refresh of all devices and automations."""
@@ -1175,6 +1162,7 @@ class Client:
         retry_delay = 1  # seconds (for generic network retries)
 
         for attempt in range(max_attempts):
+            auth_generation = self._auth_generation
             try:
                 return await self._send_request(
                     method, path, headers, data, raise_on_error=raise_on_error
@@ -1236,8 +1224,8 @@ class Client:
                 try:
                     # Wait before retry (with exponential backoff)
                     await asyncio.sleep(retry_delay)
-                    # Try to relogin
-                    await self.login()
+                    # Reuse a refresh already performed by another request.
+                    await self._reauthenticate(auth_generation)
                 except Exception as login_exc:
                     log.error("Relogin attempt %d failed: %s", attempt + 1, login_exc)
                     if attempt == max_attempts - 1:
@@ -1254,37 +1242,27 @@ class Client:
     async def _send_request(
         self, method, path, headers=None, data=None, raise_on_error=True
     ):
+        for attempt in range(2):
+            try:
+                return await self._send_request_once(
+                    method, path, headers, data, raise_on_error=raise_on_error
+                )
+            except _Unauthorized as exc:
+                if attempt:
+                    if raise_on_error:
+                        raise AuthenticationException((401, exc.message)) from exc
+                    return exc.response
+                await self._reauthenticate(exc.generation)
+
+    async def _send_request_once(
+        self, method, path, headers=None, data=None, raise_on_error=True
+    ):
         # Cleanup is terminal: don't let a late caller re-allocate a session
         # we just tore down (issue #14).
         if self._closed:
             raise Exception(errors.REQUEST)
 
         await self._async_initialize()
-
-        if not self._token:
-            await self.login()
-
-        if not headers:
-            headers = {}
-
-        headers["Authorization"] = (
-            f"Bearer {self._oauth_token}" if self._oauth_token else ""
-        )
-        headers["ABODE-API-KEY"] = self._token
-
-        # Failsafe: Proactively recreate session if it's getting too old
-        # This is a backup to the background session monitor. It ensures the session
-        # is recreated even if the monitor task fails or is not running, preventing
-        # the Abode server from timing out idle connections after ~1h 30m.
-        if self._session_created_time:
-            session_age = (datetime.now() - self._session_created_time).total_seconds()
-            if session_age > self._session_max_age_seconds:
-                log.warning(
-                    "Session age (%d seconds) exceeds max age (%d seconds) - recreating session proactively",
-                    int(session_age),
-                    self._session_max_age_seconds,
-                )
-                await self._recreate_session()
 
         # Block while a session swap is in progress and register this
         # request with the in-flight counter so `_recreate_session` can
@@ -1295,11 +1273,23 @@ class Client:
         self._ensure_session_swap_primitives()
         assert self._session_ready is not None
         assert self._inflight_zero_event is not None
+        auth_generation = self._auth_generation
         await self._session_ready.wait()
         # Cleanup may have run while we were parked on the gate; if so the
         # session is gone and we must raise instead of advancing.
         if self._closed:
             raise Exception(errors.REQUEST)
+        if not self._token:
+            await self._reauthenticate(auth_generation)
+            await self._session_ready.wait()
+            if self._closed:
+                raise Exception(errors.REQUEST)
+        auth_generation = self._auth_generation
+        headers = dict(headers) if headers else {}
+        headers["Authorization"] = (
+            f"Bearer {self._oauth_token}" if self._oauth_token else ""
+        )
+        headers["ABODE-API-KEY"] = self._token
         my_swap_generation = self._session_swap_generation
         self._inflight_requests += 1
         self._inflight_zero_event.clear()
@@ -1312,6 +1302,8 @@ class Client:
                 url, headers=headers, json=data
             ) as response:
                 log.debug("API Response - status=%s", response.status)
+                if "Set-Cookie" in response.headers:
+                    await self._save_cookies()
 
                 # Extract all data INSIDE the context manager before response is closed
                 status = response.status
@@ -1367,17 +1359,32 @@ class Client:
                     message = await AuthenticationException.best_message(response)
                     raise RateLimitException((status, message), retry_after)
 
+                if status == 401:
+                    body = await response.text()
+                    message = body
+                    if response.headers.get("Content-Type") == "application/json":
+                        try:
+                            payload = json_module.loads(body)
+                        except ValueError:
+                            payload = None
+                        message = (
+                            payload.get("message", "Authentication rejected")
+                            if isinstance(payload, dict)
+                            else "Authentication rejected"
+                        )
+                    raise _Unauthorized(
+                        message,
+                        auth_generation,
+                        ResponseWrapper(body, status, headers_dict),
+                    )
+
                 if not raise_on_error:
                     # For error responses, avoid JSON parsing failures on HTML bodies
                     body = await response.text()
                     return ResponseWrapper(body, status, headers_dict)
 
                 # status >= 400 (non-429) with raise_on_error=True: raise a
-                # typed exception carrying the status and message. The outer
-                # send_request loop does not catch AuthenticationException,
-                # so this still propagates to the caller (matching pre-fix
-                # behavior), but now preserves the HTTP status for logging
-                # and caller-side decisions.
+                # typed exception carrying the status and message.
                 message = await AuthenticationException.best_message(response)
                 raise AuthenticationException((status, message))
         except aiohttp.ClientError as exc:
@@ -1487,7 +1494,6 @@ class Client:
             "consecutive_failures": self._consecutive_failures,
             "session_recreate_count": self._session_recreate_count,
             "session_age_seconds": session_age,
-            "session_max_age_seconds": self._session_max_age_seconds,
             "socketio_connected": self._event_controller._socketio_connected
             if self._event_controller
             else False,
