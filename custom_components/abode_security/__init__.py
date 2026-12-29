@@ -120,8 +120,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     username = entry.data[CONF_USERNAME]
     password = entry.data[CONF_PASSWORD]
-    polling = entry.data[CONF_POLLING]
     options = setup_options(entry.options, entry.data)
+    polling = entry.data[CONF_POLLING] or not options.enable_events
 
     # Configure abode library to use config directory for storing data
     abode.config.paths.override(user_data=Path(hass.config.path("Abode")))
