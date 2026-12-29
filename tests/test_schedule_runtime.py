@@ -47,7 +47,8 @@ from custom_components.abode_security.scheduling.models import (
 )
 from custom_components.abode_security.scheduling.scheduler import CancelHandle
 from custom_components.abode_security.scheduling.state_machine import expected_disarm_at
-from custom_components.abode_security.scheduling.store import SchedulesStore
+
+from .common import make_schedules_store
 
 # ---------------------------------------------------------------------------
 # Helpers — event capture
@@ -231,7 +232,7 @@ async def manager(
     fake_scheduler: FakeScheduleClock,
     fake_mode_changer: FakeModeChanger,
 ):
-    store = SchedulesStore(hass)
+    store = make_schedules_store(hass)
     mgr = ScheduleManager(hass, store, fake_clock, fake_scheduler, fake_mode_changer)
     await store.async_load()  # load empty store; skip full async_setup
     yield mgr

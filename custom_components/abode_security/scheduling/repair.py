@@ -12,8 +12,14 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
 
-def async_raise_corrupt_issue(hass: HomeAssistant, count: int | None) -> None:
-    """Create the corrupt-schedule repair issue.
+def _issue_id(entry_id: str) -> str:
+    return f"{REPAIR_ISSUE_CORRUPT_SCHEDULES}_{entry_id}"
+
+
+def async_raise_corrupt_issue(
+    hass: HomeAssistant, entry_id: str, count: int | None
+) -> None:
+    """Create one account's corrupt-schedule repair issue.
 
     ``count`` is the number of dropped records, or ``None`` when the whole
     file was unreadable (root not a dict / schedules not a dict).
@@ -21,7 +27,7 @@ def async_raise_corrupt_issue(hass: HomeAssistant, count: int | None) -> None:
     ir.async_create_issue(
         hass,
         DOMAIN,
-        REPAIR_ISSUE_CORRUPT_SCHEDULES,
+        _issue_id(entry_id),
         is_fixable=False,
         severity=ir.IssueSeverity.ERROR,
         translation_key=REPAIR_ISSUE_CORRUPT_SCHEDULES,
@@ -31,6 +37,8 @@ def async_raise_corrupt_issue(hass: HomeAssistant, count: int | None) -> None:
     )
 
 
-def async_clear_corrupt_issue(hass: HomeAssistant) -> None:
-    """Delete the corrupt-schedule repair issue (called on clean load)."""
+def async_clear_corrupt_issue(hass: HomeAssistant, entry_id: str) -> None:
+    """Delete one account's corrupt-schedule issue (called on clean load)."""
+    ir.async_delete_issue(hass, DOMAIN, _issue_id(entry_id))
+    # Raised before schedules were per account, under the un-suffixed id.
     ir.async_delete_issue(hass, DOMAIN, REPAIR_ISSUE_CORRUPT_SCHEDULES)
