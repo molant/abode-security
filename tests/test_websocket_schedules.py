@@ -12,17 +12,16 @@ from custom_components.abode_security.scheduling.clock import HAClock
 from custom_components.abode_security.scheduling.manager import ScheduleManager
 from custom_components.abode_security.scheduling.mode_changer import HAModeChanger
 from custom_components.abode_security.scheduling.scheduler import HAScheduleClock
-from custom_components.abode_security.scheduling.store import SchedulesStore
 from custom_components.abode_security.websocket_api import (
     async_register_websocket_commands,
 )
 
-from .common import install_loaded_entry
+from .common import install_loaded_entry, make_schedules_store
 
 
 @pytest.fixture
 async def schedule_manager(hass):
-    store = SchedulesStore(hass)
+    store = make_schedules_store(hass)
     mgr = ScheduleManager(
         hass,
         store,
