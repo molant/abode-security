@@ -11,9 +11,12 @@ from custom_components.abode_security.action_trigger import ActionTriggerCoordin
 from custom_components.abode_security.config_store import ConfigStore
 from custom_components.abode_security.const import CONTEXT_ID_PREFIX, DOMAIN
 from custom_components.abode_security.scheduling.mode_changer import HAModeChanger
+from custom_components.abode_security.shared_runtime import DATA_SHARED
 from custom_components.abode_security.websocket_api import (
     async_register_websocket_commands,
 )
+
+from .common import install_loaded_entry, install_shared_runtime
 
 
 @pytest.fixture
@@ -34,28 +37,29 @@ async def config_store(hass):
 
 @pytest.fixture
 async def setup_websocket_api(hass, action_manager, config_store):
-    """Set up WebSocket API with ActionManager, ConfigStore, and ModeChanger in hass.data."""
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN]["action_manager"] = action_manager
-    hass.data[DOMAIN]["config_store"] = config_store
-    hass.data[DOMAIN]["config"] = config_store.get_config()
-    hass.data[DOMAIN]["mode_changer"] = HAModeChanger(hass)
+    """Set up WebSocket API with a shared runtime and one loaded account."""
     # `actions/test` arms alarms through the coordinator's verified helper
     # rather than its own copy of the service call, so the fixture has to
-    # provide one — as integration setup does in __init__.py.
-    hass.data[DOMAIN]["action_trigger"] = ActionTriggerCoordinator(hass, action_manager)
+    # provide one — as integration setup does in shared_runtime.py.
+    install_shared_runtime(
+        hass,
+        action_manager=action_manager,
+        config_store=config_store,
+        trigger=ActionTriggerCoordinator(hass, action_manager, config_store),
+    )
+    install_loaded_entry(hass, mode_changer=HAModeChanger(hass))
     async_register_websocket_commands(hass)
     return action_manager
 
 
 def _get_manager(hass):
-    """Get ActionManager from hass.data."""
-    return hass.data[DOMAIN]["action_manager"]
+    """Get the shared ActionManager."""
+    return hass.data[DATA_SHARED].action_manager
 
 
 def _get_config_store(hass):
-    """Get ConfigStore from hass.data."""
-    return hass.data[DOMAIN]["config_store"]
+    """Get the shared ConfigStore."""
+    return hass.data[DATA_SHARED].config_store
 
 
 @pytest.mark.usefixtures("mock_abode", "setup_websocket_api")
@@ -2000,8 +2004,8 @@ class TestWebSocketConfigAPI:
         assert response["success"]
         assert response["result"]["debounce_seconds"] == 2.5
 
-        # Verify cached config is updated
-        assert hass.data[DOMAIN]["config"]["debounce_seconds"] == 2.5
+        # The coordinator reads the store, so the store must hold the new value
+        assert _get_config_store(hass).get_config()["debounce_seconds"] == 2.5
 
     async def test_ws_config_set_min_value(self, hass, hass_ws_client) -> None:
         """Test setting config to minimum value."""

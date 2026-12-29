@@ -7,8 +7,8 @@ LOGGER = logging.getLogger(__package__)
 DOMAIN = "abode_security"
 ATTRIBUTION = "Data provided by goabode.com"
 
-# Top-level hass.data key, outside hass.data[DOMAIN], so clearing the shared
-# runtime cannot reset it.
+# Top-level hass.data keys, separate from the shared runtime's key, so dropping
+# the shared runtime cannot reset them.
 DATA_FRONTEND_REGISTERED = f"{DOMAIN}_frontend_registered"
 DATA_FRONTEND_LOCK = f"{DOMAIN}_frontend_lock"
 

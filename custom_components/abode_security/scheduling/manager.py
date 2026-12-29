@@ -208,8 +208,8 @@ class ScheduleManager:
         HA's own stop path does not reach it (``ConfigEntries.async_shutdown``
         does not unload entries — it cancels the tasks it tracks, which
         propagates through :meth:`_run_tracked` instead).  Those two entry
-        points cannot double-call it: the helper looks the manager up in
-        ``hass.data`` and pops it, so a remove after a clean unload finds
+        points cannot double-call it: the helper clears the entry's
+        ``schedule_manager`` before awaiting this, so a later teardown finds
         nothing.  The second caller that makes idempotency worth guaranteeing
         is test teardown, which shuts down a manager some tests have already
         shut down.

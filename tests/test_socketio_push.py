@@ -49,6 +49,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abode_security import DOMAIN
 from custom_components.abode_security.const import CONF_POLLING
+from custom_components.abode_security.shared_runtime import DATA_SHARED
 
 from .test_constants import ALARM_ENTITY_ID, AUTOMATION_UID
 
@@ -574,7 +575,7 @@ async def test_close_is_inert_but_reopen_still_triggers(
 
         # Notification-only action so the assertion is about the trigger
         # decision, not about arming a switch.
-        manager = hass.data[DOMAIN]["action_manager"]
+        manager = hass.data[DATA_SHARED].action_manager
         action = await manager.async_create(
             name="Front window while home",
             modes=["home"],

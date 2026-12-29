@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import probatio as vol
 from homeassistant.components import websocket_api
@@ -25,9 +25,14 @@ from .action_manager import (
     VALID_MODES,
 )
 from .const import CONF_DEBUG_LOGGING, DOMAIN, TRIGGERABLE_ALARM_TYPES
-from .helpers import MANUAL_ALARM_UNIQUE_ID_MARKER, find_abode_alarm_panel
+from .helpers import (
+    MANUAL_ALARM_UNIQUE_ID_MARKER,
+    find_abode_alarm_panel,
+    sole_loaded_system,
+)
 from .scheduling.mode_changer import ModeChangeFailed, ModeChanger
 from .scheduling.models import ChangeSource
+from .shared_runtime import DATA_SHARED
 from .websocket_schedules import (
     websocket_schedules_create,
     websocket_schedules_delete,
@@ -249,21 +254,21 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
 
 
 def _get_action_manager(hass: HomeAssistant) -> ActionManager | None:
-    """Get the ActionManager from hass.data."""
-    return cast("ActionManager | None", hass.data.get(DOMAIN, {}).get("action_manager"))
+    """Get the shared ActionManager, or None when no entry is set up."""
+    shared = hass.data.get(DATA_SHARED)
+    return shared.action_manager if shared else None
 
 
 def _get_trigger_coordinator(hass: HomeAssistant) -> ActionTriggerCoordinator | None:
-    """Get the ActionTriggerCoordinator from hass.data."""
-    return cast(
-        "ActionTriggerCoordinator | None",
-        hass.data.get(DOMAIN, {}).get("action_trigger"),
-    )
+    """Get the shared ActionTriggerCoordinator, or None when no entry is set up."""
+    shared = hass.data.get(DATA_SHARED)
+    return shared.trigger if shared else None
 
 
 def _get_mode_changer(hass: HomeAssistant) -> ModeChanger | None:
-    """Get the ModeChanger from hass.data."""
-    return cast("ModeChanger | None", hass.data.get(DOMAIN, {}).get("mode_changer"))
+    """Get the sole loaded account's ModeChanger, or None."""
+    system = sole_loaded_system(hass)
+    return system.mode_changer if system else None
 
 
 # --- Action CRUD Endpoints ---
@@ -966,8 +971,9 @@ async def websocket_entities_cameras(
 
 
 def _get_config_store(hass: HomeAssistant) -> ConfigStore | None:
-    """Get the ConfigStore from hass.data."""
-    return cast("ConfigStore | None", hass.data.get(DOMAIN, {}).get("config_store"))
+    """Get the shared ConfigStore, or None when no entry is set up."""
+    shared = hass.data.get(DATA_SHARED)
+    return shared.config_store if shared else None
 
 
 @websocket_command(
@@ -1034,8 +1040,6 @@ async def websocket_config_set(
 
     try:
         config = await config_store.async_update(**update_fields)
-        # Update the cached config in hass.data
-        hass.data[DOMAIN]["config"] = config
         _LOGGER.info("Config updated by user %s: %s", connection.user.id, update_fields)
         connection.send_result(msg["id"], config)
     except ValueError as err:

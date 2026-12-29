@@ -16,7 +16,8 @@ TO_REDACT = {"unique_id", "email", "username", "phone", "cookie", "token", "pass
 
 
 async def async_get_config_entry_diagnostics(
-    hass: HomeAssistant, entry: ConfigEntry
+    hass: HomeAssistant,  # noqa: ARG001 - HA's diagnostics signature
+    entry: ConfigEntry,
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
     abode_system: AbodeSystem = entry.runtime_data
@@ -111,7 +112,7 @@ async def async_get_config_entry_diagnostics(
         }
 
     # Schedule stats (high-level only; no names/times to respect privacy).
-    schedule_mgr = hass.data.get("abode_security", {}).get("schedule_manager")
+    schedule_mgr = abode_system.schedule_manager
     if schedule_mgr is not None:
         try:
             pairs = await schedule_mgr.async_get_all()

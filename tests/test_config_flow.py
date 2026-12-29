@@ -30,9 +30,8 @@ pytestmark = pytest.mark.usefixtures("mock_setup_entry")
 async def test_one_config_allowed(hass: HomeAssistant) -> None:
     """Test that only one Abode Security configuration is allowed.
 
-    The framework must abort before any login attempt — otherwise the
-    hass.data[DOMAIN][...] writes in async_setup_entry would clobber the
-    existing entry's ActionManager / ConfigStore / coordinator (issue #5).
+    The framework must abort before any login attempt, until per-account
+    scoping is complete (#325).
     """
     MockConfigEntry(
         domain=DOMAIN,

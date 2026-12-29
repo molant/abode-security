@@ -26,6 +26,8 @@ from custom_components.abode_security.websocket_api import (
     async_register_websocket_commands,
 )
 
+from .common import install_shared_runtime
+
 # Every key `abode_security.action_triggered` carries. Kept as one set so a
 # payload change has to be made deliberately in both tests below rather than
 # only in whichever one happened to be updated.
@@ -99,18 +101,20 @@ async def integration_setup(
     integration_config_store: ConfigStore,
 ):
     """Set up the full integration environment for testing."""
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN]["action_manager"] = integration_action_manager
-    hass.data[DOMAIN]["config_store"] = integration_config_store
-    hass.data[DOMAIN]["config"] = integration_config_store.get_config()
-
     # Register WebSocket commands
     async_register_websocket_commands(hass)
 
     # Create and start the coordinator
-    coordinator = ActionTriggerCoordinator(hass, integration_action_manager)
+    coordinator = ActionTriggerCoordinator(
+        hass, integration_action_manager, integration_config_store
+    )
     await coordinator.async_start()
-    hass.data[DOMAIN]["action_trigger"] = coordinator
+    install_shared_runtime(
+        hass,
+        action_manager=integration_action_manager,
+        config_store=integration_config_store,
+        trigger=coordinator,
+    )
 
     yield {
         "action_manager": integration_action_manager,

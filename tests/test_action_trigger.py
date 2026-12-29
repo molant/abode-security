@@ -14,7 +14,10 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abode_security.action_manager import ActionManager
 from custom_components.abode_security.action_trigger import ActionTriggerCoordinator
-from custom_components.abode_security.const import DOMAIN
+from custom_components.abode_security.config_store import ConfigStore
+from custom_components.abode_security.shared_runtime import DATA_SHARED
+
+from .common import install_shared_runtime
 
 
 async def async_fire_time_changed_and_wait(
@@ -52,16 +55,31 @@ async def action_manager(hass):
 
 @pytest.fixture
 async def setup_coordinator(hass, action_manager):
-    """Set up coordinator with required hass.data."""
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN]["action_manager"] = action_manager
-    hass.data[DOMAIN]["config"] = {"debounce_seconds": 0.1}  # Short debounce for tests
+    """Install a shared runtime with a short debounce."""
+    config_store = ConfigStore(hass)
+    await config_store.async_load()
+    await config_store.async_set("debounce_seconds", 0.1)  # Short debounce for tests
+    install_shared_runtime(
+        hass,
+        action_manager=action_manager,
+        config_store=config_store,
+        trigger=ActionTriggerCoordinator(hass, action_manager, config_store),
+    )
     return action_manager
 
 
 def _get_manager(hass):
-    """Get ActionManager from hass.data."""
-    return hass.data[DOMAIN]["action_manager"]
+    """Get the shared ActionManager."""
+    return hass.data[DATA_SHARED].action_manager
+
+
+def _coordinator(hass, manager):
+    """Build a coordinator that reads the shared ConfigStore."""
+    return ActionTriggerCoordinator(hass, manager, hass.data[DATA_SHARED].config_store)
+
+
+async def _set_debounce(hass, seconds: float) -> None:
+    await hass.data[DATA_SHARED].config_store.async_set("debounce_seconds", seconds)
 
 
 # --- Sub-Phase A: Coordinator Core ---
@@ -74,13 +92,13 @@ class TestCoordinatorCore:
     async def test_coordinator_init(self, hass) -> None:
         """Test coordinator initialization."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         assert coordinator is not None
 
     async def test_coordinator_start_stop(self, hass) -> None:
         """Test coordinator start and stop."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
         await coordinator.async_stop()
         # Should not raise
@@ -89,7 +107,7 @@ class TestCoordinatorCore:
         """Test get current mode returns standby for disarmed."""
         hass.states.async_set("alarm_control_panel.abode_alarm", "disarmed")
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         mode = coordinator._get_current_mode()
         assert mode == "standby"
 
@@ -97,7 +115,7 @@ class TestCoordinatorCore:
         """Test get current mode returns home for armed_home."""
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         mode = coordinator._get_current_mode()
         assert mode == "home"
 
@@ -105,14 +123,14 @@ class TestCoordinatorCore:
         """Test get current mode returns away for armed_away."""
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_away")
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         mode = coordinator._get_current_mode()
         assert mode == "away"
 
     async def test_coordinator_get_mode_no_panel(self, hass) -> None:
         """Test get current mode returns None when no alarm panel."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         mode = coordinator._get_current_mode()
         assert mode is None
 
@@ -127,7 +145,7 @@ class TestStateChangeHandling:
     async def test_coordinator_ignores_non_binary_sensor(self, hass) -> None:
         """Test coordinator ignores non-binary_sensor entities."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         action = await manager.async_create(
@@ -150,7 +168,7 @@ class TestStateChangeHandling:
     async def test_coordinator_ignores_off_state(self, hass) -> None:
         """Test coordinator ignores transitions to off state."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         action = await manager.async_create(
@@ -177,7 +195,7 @@ class TestStateChangeHandling:
     async def test_coordinator_matches_sensor_and_mode(self, hass) -> None:
         """Test coordinator matches sensor and mode correctly."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         # Register mock service
@@ -210,7 +228,7 @@ class TestStateChangeHandling:
     async def test_coordinator_no_match_wrong_mode(self, hass) -> None:
         """Test coordinator doesn't trigger for wrong mode."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         # Register mock service
@@ -244,7 +262,7 @@ class TestStateChangeHandling:
     async def test_coordinator_no_match_wrong_sensor(self, hass) -> None:
         """Test coordinator doesn't trigger for wrong sensor."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         # Register mock service
@@ -276,10 +294,10 @@ class TestStateChangeHandling:
 
     async def test_coordinator_debounce(self, hass) -> None:
         """Test debouncing prevents rapid triggers."""
-        hass.data[DOMAIN]["config"]["debounce_seconds"] = 1.0
+        await _set_debounce(hass, 1.0)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         # Register mock service
@@ -331,7 +349,7 @@ class TestActionExecution:
         request ever left the process.
         """
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
 
         hass.states.async_set("switch.panic_alarm", "unavailable")
         calls = []
@@ -349,7 +367,7 @@ class TestActionExecution:
     async def test_available_alarm_arms_cleanly(self, hass) -> None:
         """The happy path must stay clean — no false failures."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
 
         hass.states.async_set("switch.panic_alarm", "off")
 
@@ -363,7 +381,7 @@ class TestActionExecution:
     async def test_missing_alarm_entity_is_reported(self, hass) -> None:
         """A stale entity_id must not count as a successful arm."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
 
         reason = await coordinator.async_arm_alarm("switch.does_not_exist", "Test")
         assert reason == "entity_missing"
@@ -378,7 +396,7 @@ class TestActionExecution:
         no-op as a missing entity.
         """
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
 
         hass.states.async_set("light.porch", "off")
         calls = []
@@ -406,7 +424,7 @@ class TestActionExecution:
         call, so this must stay a success.
         """
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
 
         hass.states.async_set("switch.panic_alarm", "off")
 
@@ -421,7 +439,7 @@ class TestActionExecution:
     async def test_coordinator_triggers_alarm_service(self, hass) -> None:
         """Test coordinator triggers alarm service."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -455,7 +473,7 @@ class TestActionExecution:
     ) -> None:
         """Action with empty alarm_entity_ids fires the event and skips switch.turn_on."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         switch_calls = []
@@ -503,7 +521,7 @@ class TestActionExecution:
     async def test_coordinator_fires_event(self, hass) -> None:
         """Test coordinator fires HA event and existing payload keys are unchanged."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         async def mock_service(call):
@@ -590,7 +608,7 @@ class TestActionExecution:
         Sub-Phase B extends this to assert event_data["sensor_friendly_name"] == "Front Door".
         """
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -652,7 +670,7 @@ class TestActionExecution:
         Sub-Phase B: asserts sensor_area_id and sensor_area_name are None.
         """
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         async def mock_service(call):
@@ -691,7 +709,7 @@ class TestActionExecution:
     async def test_coordinator_multiple_actions(self, hass) -> None:
         """Test coordinator triggers multiple actions for same sensor."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -731,7 +749,7 @@ class TestActionExecution:
     async def test_coordinator_disabled_action_not_triggered(self, hass) -> None:
         """Test disabled actions are not triggered."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -764,7 +782,7 @@ class TestActionExecution:
     async def test_coordinator_delayed_action(self, hass) -> None:
         """Test delayed action execution."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -801,7 +819,7 @@ class TestActionExecution:
     async def test_coordinator_delayed_action_cancelled_on_delete(self, hass) -> None:
         """Test delayed action is cancelled when action is deleted."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         manager.set_trigger_coordinator(coordinator)
         await coordinator.async_start()
 
@@ -846,7 +864,7 @@ class TestActionExecution:
     async def test_coordinator_delayed_action_cancelled_on_disable(self, hass) -> None:
         """Test delayed action is cancelled when action is disabled."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         manager.set_trigger_coordinator(coordinator)
         await coordinator.async_start()
 
@@ -891,7 +909,7 @@ class TestActionExecution:
     async def test_coordinator_multi_alarm_continues_on_failure(self, hass) -> None:
         """Test multi-alarm action continues after failure."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -939,7 +957,7 @@ class TestActionExecution:
     async def test_coordinator_cancel_pending_for_action(self, hass) -> None:
         """Test cancel_pending_for_action method."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -983,7 +1001,7 @@ class TestActionExecution:
     async def test_event_payload_null_when_attributes_missing(self, hass) -> None:
         """sensor_friendly_name and sensor_device_class are None when attrs absent."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         async def mock_service(_call):
@@ -1022,7 +1040,7 @@ class TestActionExecution:
     async def test_event_payload_area_resolved_via_entity_registry(self, hass) -> None:
         """sensor_area_id/name are populated when the entity has a direct area."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         async def mock_service(_call):
@@ -1071,7 +1089,7 @@ class TestActionExecution:
         from pytest_homeassistant_custom_component.common import MockConfigEntry
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         async def mock_service(_call):
@@ -1133,7 +1151,7 @@ class TestActionExecution:
     ) -> None:
         """Original 7 payload keys retain their exact pre-Phase-1 types."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         async def mock_service(_call):
@@ -1197,7 +1215,7 @@ class TestStateTransitionRegressions:
         alarm on every HA restart.
         """
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -1231,7 +1249,7 @@ class TestStateTransitionRegressions:
     async def test_unknown_to_on_does_not_trigger(self, hass) -> None:
         """'unknown' -> 'on' must also be ignored; only 'off' -> 'on' is real."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -1264,10 +1282,10 @@ class TestStateTransitionRegressions:
         Without cancelling the prior unsub, both timers would fire and the
         action executed twice.
         """
-        hass.data[DOMAIN]["config"]["debounce_seconds"] = 0.0
+        await _set_debounce(hass, 0.0)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -1315,7 +1333,7 @@ class TestStateTransitionRegressions:
         5s delay for speed; the real-world report involved a 60s delay.
         """
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -1414,7 +1432,7 @@ class TestCloseTransitionNeverTriggers:
     ) -> None:
         """Closing a window that was already open at arming fires nothing."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         switch_calls, events = self._listen(hass)
@@ -1436,7 +1454,7 @@ class TestCloseTransitionNeverTriggers:
     async def test_reopening_after_a_close_still_triggers(self, hass) -> None:
         """The close arms nothing, but re-opening the window still fires."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         switch_calls, events = self._listen(hass)
@@ -1469,10 +1487,10 @@ class TestCloseTransitionNeverTriggers:
         # The fixture's 0.1s debounce is there to swallow sensor chatter; a
         # real open/close/re-open cycle is minutes apart, so take it out of
         # the picture rather than have it decide this assertion.
-        hass.data[DOMAIN]["config"]["debounce_seconds"] = 0
+        await _set_debounce(hass, 0)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         switch_calls, events = self._listen(hass)
@@ -1550,7 +1568,7 @@ class TestSnapshotIntegration:
         sensor_entity_id, camera_entity_id = _setup_sensor_with_camera(hass)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         async def mock_switch(_call):
@@ -1599,7 +1617,7 @@ class TestSnapshotIntegration:
         sensor_entity_id, camera_entity_id = _setup_sensor_with_camera(hass)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         async def mock_switch(_call):
@@ -1645,7 +1663,7 @@ class TestSnapshotIntegration:
         sensor_entity_id, camera_entity_id = _setup_sensor_with_camera(hass)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         async def mock_switch(_call):
@@ -1691,7 +1709,7 @@ class TestSnapshotIntegration:
     ) -> None:
         """All three snapshot keys are None when the sensor has no co-located camera."""
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         async def mock_switch(_call):
@@ -1740,7 +1758,7 @@ class TestSnapshotIntegration:
         sensor_entity_id, _camera_entity_id = _setup_sensor_with_camera(hass)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -1794,7 +1812,7 @@ class TestSnapshotIntegration:
         sensor_entity_id, _camera_entity_id = _setup_sensor_with_camera(hass)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         service_calls = []
@@ -1849,7 +1867,7 @@ class TestFireTestNotification:
         sensor_entity_id, camera_entity_id = _setup_sensor_with_camera(hass)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         switch_calls: list[object] = []
@@ -1913,7 +1931,7 @@ class TestFireTestNotification:
         sensor_entity_id, camera_entity_id = _setup_sensor_with_camera(hass)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         events = []
@@ -1953,7 +1971,7 @@ class TestFireTestNotification:
         sensor_entity_id, _ = _setup_sensor_with_camera(hass)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         events = []
@@ -1975,7 +1993,7 @@ class TestFireTestNotification:
         sensor_entity_id, _ = _setup_sensor_with_camera(hass)
 
         manager = _get_manager(hass)
-        coordinator = ActionTriggerCoordinator(hass, manager)
+        coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
 
         action = await manager.async_create(

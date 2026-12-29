@@ -28,7 +28,6 @@ from homeassistant.helpers import event as ha_event
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.abode_security.const import (
-    DOMAIN,
     EVENT_SCHEDULE_FIRED,
     EVENT_SCHEDULE_SKIPPED,
 )
@@ -40,6 +39,8 @@ from custom_components.abode_security.scheduling.store import SchedulesStore
 from custom_components.abode_security.websocket_api import (
     async_register_websocket_commands,
 )
+
+from .common import install_loaded_entry
 
 # Arm/disarm times in 2030 so they're safely in the future.
 _ARM_DT = datetime(2030, 1, 7, 22, 0, 0, tzinfo=UTC)
@@ -88,8 +89,7 @@ async def schedule_mgr(hass: HomeAssistant):
     mgr = ScheduleManager(
         hass, store, HAClock(hass), HAScheduleClock(hass), mode_changer
     )
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN]["schedule_manager"] = mgr
+    install_loaded_entry(hass, schedule_manager=mgr)
     await mgr.async_setup()
     async_register_websocket_commands(hass)
     yield mgr
