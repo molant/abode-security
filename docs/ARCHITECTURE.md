@@ -560,8 +560,8 @@ Two deliberate boundaries:
 
 ### Dual Operation Modes
 
-- **Polling** — `async_update()` on HA's interval (fallback and CMS-settings refresh)
-- **Event-driven** — real-time via SocketIO for everything else; minimal polling
+- **Polling** — `async_update()` on the entry's Polling Interval option, for devices and CMS settings
+- **Event-driven** — real-time via SocketIO; only CMS settings poll, on HA's default interval, with the option as their cache TTL
 
 ## Unique Features
 

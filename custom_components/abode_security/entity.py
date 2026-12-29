@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -56,7 +57,13 @@ class AbodeEntity(Entity):
             )
 
     async def async_added_to_hass(self) -> None:
-        """Subscribe to Abode connection status updates."""
+        """Apply the polling interval and subscribe to connection status."""
+        if self._data.polling:
+            # HA has no per-entry scan interval. It arms the platform's timer
+            # only after adding entities, so the first poll uses this too.
+            interval = timedelta(seconds=self._data.polling_interval)
+            self.platform.scan_interval = interval
+            self.platform.scan_interval_seconds = interval.total_seconds()
         await self._run_executor_with_timeout(
             self._data.abode.events.add_connection_status_callback,
             self.unique_id,

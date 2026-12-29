@@ -3,13 +3,17 @@
 import logging
 from datetime import timedelta
 from http import HTTPStatus
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from homeassistant.components.alarm_control_panel import DOMAIN as ALARM_DOMAIN
+from homeassistant.components.alarm_control_panel import (
+    SCAN_INTERVAL as ALARM_SCAN_INTERVAL,
+)
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
@@ -21,6 +25,7 @@ from custom_components.abode_security.abode.exceptions import (
 )
 from custom_components.abode_security.const import (
     CONF_ENABLE_EVENTS,
+    CONF_POLLING,
     CONF_POLLING_INTERVAL,
     CONF_RETRY_COUNT,
     CONF_SNAPSHOT_RETENTION_DAYS,
@@ -217,6 +222,56 @@ async def test_setup_skips_non_finite_tuning_values(
     system = mock_entry.runtime_data
     assert system.polling_interval == 45
     assert system.retry_count == DEFAULT_RETRY_COUNT
+
+
+@pytest.mark.parametrize(
+    ("interval", "quiet_until", "refreshed_by"),
+    [
+        pytest.param(90, 85, 91, id="slower-than-ha-default"),
+        pytest.param(15, 10, 16, id="faster-than-ha-default"),
+    ],
+)
+async def test_devices_refresh_at_configured_polling_interval(
+    hass: HomeAssistant,
+    mock_abode: Mock,
+    interval: int,
+    quiet_until: int,
+    refreshed_by: int,
+) -> None:
+    """In polling mode the option, not HA's 30 s default, times device refreshes."""
+    refresh = AsyncMock()
+    mock_abode.get_alarm.return_value.refresh = refresh
+    await setup_platform(
+        hass,
+        ALARM_DOMAIN,
+        data={CONF_POLLING: True},
+        options={CONF_POLLING_INTERVAL: interval},
+    )
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=quiet_until))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    refresh.assert_not_awaited()
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=refreshed_by))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    refresh.assert_awaited_once()
+
+
+async def test_push_mode_keeps_default_platform_interval(
+    hass: HomeAssistant, mock_abode: Mock
+) -> None:
+    """Without polling mode the option leaves HA's platform timer alone."""
+    del mock_abode
+    await setup_platform(
+        hass,
+        ALARM_DOMAIN,
+        data={CONF_POLLING: False},
+        options={CONF_POLLING_INTERVAL: 90},
+    )
+
+    (platform,) = async_get_platforms(hass, DOMAIN)
+    assert platform.scan_interval == ALARM_SCAN_INTERVAL
+    assert platform.scan_interval_seconds == ALARM_SCAN_INTERVAL.total_seconds()
 
 
 async def test_purge_task_uses_configured_retention(

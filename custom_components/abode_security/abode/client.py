@@ -23,6 +23,9 @@ from .helpers import errors, urls
 
 log = logging.getLogger(__name__)
 
+# One poll reads the CMS settings back to back, so 1 s covers it (see #328).
+CMS_SHARE_SECONDS = 1
+
 
 # Keys whose values must never appear in DEBUG logs. Compared case-insensitively
 # against dict keys at every level of nested response bodies. See issue #49.
@@ -157,6 +160,7 @@ class Client:
         self._test_mode_supported = True
         self._cms_cache: dict[str, bool] | None = None
         self._cms_cache_time: datetime | None = None
+        self._cms_fetch_started: datetime | None = None
         self._cms_lock: asyncio.Lock | None = None
 
         # Auth and session health tracking
@@ -886,7 +890,9 @@ class Client:
         log.info("Fetched %d recent timeline events", len(timeline_events))
         return timeline_events
 
-    async def get_test_mode(self):
+    async def get_test_mode(
+        self, ttl_seconds: int | None = 300, age_from_start: bool = False
+    ):
         """Get the current test mode status using unified CMS settings fetch.
 
         Uses get_cms_settings() to avoid code duplication and ensure consistent
@@ -896,7 +902,7 @@ class Client:
             raise Exception(errors.REQUEST)
 
         try:
-            cms_settings = await self.get_cms_settings()
+            cms_settings = await self.get_cms_settings(ttl_seconds, age_from_start)
             test_mode_active = cms_settings.get("testModeActive", False)
             log.info(
                 "Test mode is currently: %s",
@@ -934,7 +940,9 @@ class Client:
                 raise Exception(errors.SET_TEST_MODE_RESPONSE)
             raise
 
-    async def get_cms_settings(self, ttl_seconds: int | None = 300):
+    async def get_cms_settings(
+        self, ttl_seconds: int | None = 300, age_from_start: bool = False
+    ):
         """Get all CMS settings from the panel.
 
         Returns a dictionary with all available CMS settings:
@@ -945,6 +953,10 @@ class Client:
         - dispatchPolice
         - dispatchFire
         - dispatchMedical
+
+        age_from_start measures the cache's age from the start of its fetch
+        rather than the end, so a slow fetch does not delay the next one. A
+        fetch that just ended is still shared, even if it outlasted the TTL.
         """
         # Lazily initialize a lock to dedupe concurrent fetches
         if self._cms_lock is None:
@@ -953,12 +965,17 @@ class Client:
         async with self._cms_lock:
             ttl = ttl_seconds or 300
             # Return cached CMS if fresh to avoid hammering Abode
-            if self._cms_cache and self._cms_cache_time:
-                age = (datetime.now() - self._cms_cache_time).total_seconds()
-                if age < ttl:
+            if self._cms_cache and self._cms_cache_time and self._cms_fetch_started:
+                now = datetime.now()
+                age = (now - self._cms_cache_time).total_seconds()
+                just_fetched = age < CMS_SHARE_SECONDS
+                if age_from_start:
+                    age = (now - self._cms_fetch_started).total_seconds()
+                if age < ttl or just_fetched:
                     log.debug("Using cached CMS settings (age=%.1fs)", age)
                     return self._cms_cache
 
+            fetch_started = datetime.now()
             combined: dict[str, bool] = {}
 
             # Cached panel CMS values (may be incomplete)
@@ -984,6 +1001,7 @@ class Client:
 
             log.info("CMS settings (combined): %s", combined)
             self._cms_cache = combined
+            self._cms_fetch_started = fetch_started
             self._cms_cache_time = datetime.now()
             return combined
 
