@@ -1988,6 +1988,7 @@ class TestWebSocketConfigAPI:
         assert response["result"]["debug_logging"] is True
         # The merge must not displace the existing config_store keys.
         assert "debounce_seconds" in response["result"]
+        assert response["result"]["snapshot_retention_days"] == 30
 
     async def test_ws_config_set(self, hass, hass_ws_client) -> None:
         """Test setting config value."""

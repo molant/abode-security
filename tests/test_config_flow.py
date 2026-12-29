@@ -15,11 +15,11 @@ from custom_components.abode_security.abode.exceptions import (
 )
 from custom_components.abode_security.abode.helpers.errors import MFA_CODE_REQUIRED
 from custom_components.abode_security.const import (
+    CONF_DEBUG_LOGGING,
     CONF_POLLING,
     CONF_POLLING_INTERVAL,
     CONF_RETRY_COUNT,
     CONF_SNAPSHOT_RETENTION_DAYS,
-    DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
 )
 from tests.common import MockConfigEntry
@@ -343,8 +343,8 @@ async def test_step_reauth_preserves_polling(hass: HomeAssistant) -> None:
     assert entry.data[CONF_POLLING] is True
 
 
-async def test_options_flow_includes_snapshot_retention(hass: HomeAssistant) -> None:
-    """Options flow schema includes snapshot_retention_days with correct defaults."""
+async def test_options_flow_has_no_snapshot_retention(hass: HomeAssistant) -> None:
+    """Retention is a shared setting now, changed through config/set."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={CONF_USERNAME: "user@email.com", CONF_PASSWORD: "password"},
@@ -354,44 +354,27 @@ async def test_options_flow_includes_snapshot_retention(hass: HomeAssistant) -> 
     result = await hass.config_entries.options.async_init(entry.entry_id)
 
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "init"
     schema = result["data_schema"].schema
     field_names = [k.schema if hasattr(k, "schema") else k for k in schema]
-    assert CONF_SNAPSHOT_RETENTION_DAYS in field_names
-
-    # Default is 30 days (DEFAULT_SNAPSHOT_RETENTION_DAYS).
-    retention_field = next(
-        k
-        for k in schema
-        if (k.schema if hasattr(k, "schema") else k) == CONF_SNAPSHOT_RETENTION_DAYS
-    )
-    assert retention_field.default() == DEFAULT_SNAPSHOT_RETENTION_DAYS
+    assert CONF_SNAPSHOT_RETENTION_DAYS not in field_names
 
 
-async def test_options_flow_persists_snapshot_retention(hass: HomeAssistant) -> None:
-    """Submitting options form with snapshot_retention_days=60 persists to entry options.
-
-    HA's config flow framework applies schema validation before calling async_step_init,
-    so all optional fields receive their defaults. entry.options therefore contains all
-    fields. We assert only the new field's value here; the rest are schema defaults.
-    """
+async def test_options_flow_keeps_a_legacy_retention_value(hass: HomeAssistant) -> None:
+    """Saving options keeps the old retention value so a downgrade still finds it."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={CONF_USERNAME: "user@email.com", CONF_PASSWORD: "password"},
+        options={CONF_SNAPSHOT_RETENTION_DAYS: 7.0},
     )
     entry.add_to_hass(hass)
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["type"] is FlowResultType.FORM
-
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        user_input={CONF_SNAPSHOT_RETENTION_DAYS: 60},
+        result["flow_id"], user_input={}
     )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    # NumberSelector returns float; 60 == 60.0 so both pass.
-    assert entry.options[CONF_SNAPSHOT_RETENTION_DAYS] == 60
+    assert entry.options[CONF_SNAPSHOT_RETENTION_DAYS] == 7.0
 
 
 async def test_options_flow_defaults_fall_back_to_entry_data(
@@ -476,7 +459,7 @@ async def test_options_flow_reloads_entry_on_save(hass: HomeAssistant) -> None:
 async def test_options_flow_skips_reload_for_live_options(
     hass: HomeAssistant,
 ) -> None:
-    """Options read live (retention, debug logging) save without a reload."""
+    """An option read live (debug logging) saves without a reload."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={
@@ -493,11 +476,11 @@ async def test_options_flow_skips_reload_for_live_options(
     ) as mock_schedule_reload:
         result = await hass.config_entries.options.async_configure(
             result["flow_id"],
-            user_input={CONF_POLLING_INTERVAL: 45, CONF_SNAPSHOT_RETENTION_DAYS: 60},
+            user_input={CONF_POLLING_INTERVAL: 45, CONF_DEBUG_LOGGING: True},
         )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options[CONF_SNAPSHOT_RETENTION_DAYS] == 60
+    assert entry.options[CONF_DEBUG_LOGGING] is True
     mock_schedule_reload.assert_not_called()
 
 

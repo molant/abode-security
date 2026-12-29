@@ -24,6 +24,7 @@ from .action_manager import (
     MAX_NAME_LENGTH,
     VALID_MODES,
 )
+from .config_store import MAX_SNAPSHOT_RETENTION_DAYS, MIN_SNAPSHOT_RETENTION_DAYS
 from .const import CONF_DEBUG_LOGGING, DOMAIN, TRIGGERABLE_ALARM_TYPES
 from .helpers import (
     MANUAL_ALARM_UNIQUE_ID_MARKER,
@@ -1013,6 +1014,10 @@ async def websocket_config_get(
         vol.Optional("debounce_seconds"): vol.All(
             vol.Coerce(float), vol.Range(min=0.1, max=10.0)
         ),
+        vol.Optional("snapshot_retention_days"): vol.All(
+            _non_bool_int,
+            vol.Range(min=MIN_SNAPSHOT_RETENTION_DAYS, max=MAX_SNAPSHOT_RETENTION_DAYS),
+        ),
     }
 )
 @require_admin
@@ -1029,9 +1034,11 @@ async def websocket_config_set(
         return
 
     # Build update kwargs from optional fields
-    update_fields = {}
-    if "debounce_seconds" in msg:
-        update_fields["debounce_seconds"] = msg["debounce_seconds"]
+    update_fields = {
+        key: msg[key]
+        for key in ("debounce_seconds", "snapshot_retention_days")
+        if key in msg
+    }
 
     if not update_fields:
         # No fields to update, just return current config
