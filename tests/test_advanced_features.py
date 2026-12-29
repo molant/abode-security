@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from freezegun.api import FrozenDateTimeFactory
 
+from custom_components.abode_security.abode.client import Client
 from custom_components.abode_security.const import (
     CONF_ENABLE_EVENTS,
     CONF_POLLING_INTERVAL,
@@ -347,3 +349,67 @@ async def test_batch_read_devices() -> None:
     assert len(results) == 2
     assert results[0]["id"] == "device_1"
     assert results[1]["id"] == "device_2"
+
+
+def _client_with_cms_latency(
+    freezer: FrozenDateTimeFactory, latency: int
+) -> tuple[Client, AsyncMock]:
+    """Return a client whose CMS settings fetch takes `latency` seconds."""
+    client = Client("user@email.com", "password", False, False, False)
+
+    async def _slow_fetch() -> dict[str, bool]:
+        freezer.tick(latency)
+        return {"monitoringActive": True, "testModeActive": True}
+
+    fetch = AsyncMock(side_effect=_slow_fetch)
+    client._fetch_cms_settings = fetch
+    client._fetch_cms_from_security_panel = AsyncMock(return_value={})
+    return client, fetch
+
+
+@pytest.mark.parametrize(
+    ("interval", "latency"), [(15, 2), (15, 9), (15, 12), (30, 2), (120, 2)]
+)
+async def test_cms_settings_fetched_once_per_poll_in_polling_mode(
+    freezer: FrozenDateTimeFactory, interval: int, latency: int
+) -> None:
+    """Each poll fetches the CMS settings once, shared by all its switches."""
+    client, fetch = _client_with_cms_latency(freezer, latency)
+    system = AbodeSystem(abode=client, polling=True, polling_interval=interval)
+
+    for poll in range(1, 4):
+        await system.get_monitoring_active()
+        await system.get_send_media()
+        await system.get_test_mode()
+        assert fetch.await_count == poll
+        freezer.tick(interval - latency)
+
+
+async def test_test_mode_alone_is_fetched_every_poll_in_polling_mode(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Test mode follows the option even with the other CMS switches disabled."""
+    client, fetch = _client_with_cms_latency(freezer, 2)
+    system = AbodeSystem(abode=client, polling=True, polling_interval=90)
+
+    for poll in range(1, 4):
+        assert await system.get_test_mode() is True
+        assert fetch.await_count == poll
+        freezer.tick(88)
+
+
+async def test_push_mode_cms_cache_age_counts_from_fetch_end(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Push mode caches CMS settings for the whole configured interval."""
+    client, fetch = _client_with_cms_latency(freezer, 9)
+    system = AbodeSystem(abode=client, polling=False, polling_interval=90)
+
+    await system.get_monitoring_active()
+    freezer.tick(89)
+    await system.get_monitoring_active()
+    assert fetch.await_count == 1
+
+    freezer.tick(1)
+    await system.get_monitoring_active()
+    assert fetch.await_count == 2
