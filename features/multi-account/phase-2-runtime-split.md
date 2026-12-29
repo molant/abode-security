@@ -19,7 +19,7 @@ Phase 1 produced:
 | What | Where | Take from it |
 |---|---|---|
 | `_async_register_frontend(hass)` | `custom_components/abode_security/__init__.py` | Panel and static path register once. Don't touch it here. |
-| `DATA_FRONTEND_REGISTERED` | `const.py` | Separate top-level key, so clearing `hass.data[DOMAIN]` doesn't affect it |
+| `DATA_FRONTEND_REGISTERED`, `DATA_FRONTEND_LOCK` | `const.py` | Separate top-level keys (a set of completed steps and its lock), so clearing `hass.data[DOMAIN]` doesn't affect them |
 
 If either is missing or has a different shape, Phase 1 is not done. Stop.
 
@@ -71,11 +71,13 @@ docs/ARCHITECTURE.md             # update (ALREADY EXISTS): runtime section, tea
 
 ### Baseline Test Verification (before starting implementation)
 
-- [ ] `./scripts/check.sh` passes. Read the whole output.
+- [x] `./scripts/check.sh` passes. Read the whole output.
 - [ ] `uv run pytest -m integration` with the mock server running. Note the baseline.
-- [ ] `cd frontend && npm test` passes.
+- [x] `cd frontend && npm test` passes.
 
 ### Sub-Phase A: SharedRuntime and reference counting
+
+Once `hass.data[DOMAIN]` holds a `SharedRuntime`, the schedule stack, its two WebSocket getters and the purge timer can no longer stay in the dict. So this sub-phase also does B's first bullet (the stack on `entry.runtime_data`), B's getter bullet, the `entry_id` argument to `_async_teardown_runtime`, and C's purge-timer move, with the callback reading the creating entry's `entry.options` until C switches it to the `ConfigStore`.
 
 ```python
 # shared_runtime.py
@@ -95,27 +97,27 @@ async def async_acquire_shared(hass: HomeAssistant, entry: ConfigEntry) -> Share
 async def async_release_shared(hass: HomeAssistant, entry_id: str) -> None: ...
 ```
 
-- [ ] `async_acquire_shared` takes `DATA_SHARED_LOCK` (created with `hass.data.setdefault`). If `DATA_SHARED` exists, it adds `entry.entry_id` to `entry_ids` and returns it. Otherwise it builds everything **in the order `async_setup_entry` builds it today**: `MigrationsStore` load, `ActionManager.async_setup`, `ConfigStore.async_load`, the retention migration (Sub-Phase C), the coordinator (`set_trigger_coordinator`, `async_start`), then the purge timer (Sub-Phase C). Then it stores the result and returns it. Building and storing happen under the lock, so two entries set up concurrently create exactly one runtime.
-- [ ] `async_release_shared` takes the lock, removes the id (a no-op if absent, so calling it twice is safe) and, when `entry_ids` becomes empty, stops the coordinator through `_async_teardown_step`, cancels `unsub_purge` through `_teardown_step` (it is a sync callback), and pops `DATA_SHARED`, so a failure in one step logs instead of aborting the rest. Move both `_teardown_step` and `_async_teardown_step` into `shared_runtime.py` and import them from `__init__.py`.
-- [ ] `MigrationsStore`: `Store(hass, 1, "abode_security_migrations")`, data `{"done": [...]}`, with methods `is_done(name) -> bool` and `async_mark_done(name)`. Missing or corrupt data counts as empty. Log a warning on corrupt data; don't raise a repair issue, since nothing is lost.
-- [ ] `async_setup_entry` calls `async_acquire_shared` where it builds the domain dict today. Delete every `hass.data[DOMAIN][...] =` line and the `hass.data.setdefault(DOMAIN, {})` call.
-- [ ] Every shared-object reader listed in Context reads `hass.data.get(DATA_SHARED)` and handles `None` as "not loaded", the way each reader handles a missing dict key today. `websocket_config_set` stops writing `hass.data[DOMAIN]["config"]`. `_should_trigger` reads `debounce_seconds` from `config_store.get_config()` at the moment of use. The coordinator gets the `ConfigStore` in its constructor: `ActionTriggerCoordinator(hass, action_manager, config_store)`. `config_store` is required and has no default. Don't make it `ConfigStore | None = None` with a hard-coded 1.0 fallback to avoid editing the ~50 constructions in `test_action_trigger.py`: that fallback would silently ignore `config/set`. Add one test-local helper that builds the coordinator with a loaded `ConfigStore` and call it from those sites. `diagnostics.py` reads `entry.runtime_data.schedule_manager` (Sub-Phase B) instead of `hass.data`.
-- [ ] Port every test listed in Context that reads or writes `hass.data[DOMAIN][...]` to `hass.data[DATA_SHARED]` (shared objects) or `entry.runtime_data` (schedule stack). Keep each test's assertion.
+- [x] `async_acquire_shared` takes `DATA_SHARED_LOCK` (created with `hass.data.setdefault`). If `DATA_SHARED` exists, it adds `entry.entry_id` to `entry_ids` and returns it. Otherwise it builds everything **in the order `async_setup_entry` builds it today**: `MigrationsStore` load, `ActionManager.async_setup`, `ConfigStore.async_load`, the retention migration (Sub-Phase C), the coordinator (`set_trigger_coordinator`, `async_start`), then the purge timer (Sub-Phase C). Then it stores the result and returns it. Building and storing happen under the lock, so two entries set up concurrently create exactly one runtime.
+- [x] `async_release_shared` takes the lock, removes the id (a no-op if absent, so calling it twice is safe) and, when `entry_ids` becomes empty, stops the coordinator through `_async_teardown_step`, cancels `unsub_purge` through `_teardown_step` (it is a sync callback), and pops `DATA_SHARED`, so a failure in one step logs instead of aborting the rest. Move both `_teardown_step` and `_async_teardown_step` into `shared_runtime.py` and import them from `__init__.py`.
+- [x] `MigrationsStore`: `Store(hass, 1, "abode_security_migrations")`, data `{"done": [...]}`, with methods `is_done(name) -> bool` and `async_mark_done(name)`. Missing or corrupt data counts as empty. Log a warning on corrupt data; don't raise a repair issue, since nothing is lost.
+- [x] `async_setup_entry` calls `async_acquire_shared` where it builds the domain dict today. Delete every `hass.data[DOMAIN][...] =` line and the `hass.data.setdefault(DOMAIN, {})` call.
+- [x] Every shared-object reader listed in Context reads `hass.data.get(DATA_SHARED)` and handles `None` as "not loaded", the way each reader handles a missing dict key today. `websocket_config_set` stops writing `hass.data[DOMAIN]["config"]`. `_should_trigger` reads `debounce_seconds` from `config_store.get_config()` at the moment of use. The coordinator gets the `ConfigStore` in its constructor: `ActionTriggerCoordinator(hass, action_manager, config_store)`. `config_store` is required and has no default. Don't make it `ConfigStore | None = None` with a hard-coded 1.0 fallback to avoid editing the ~50 constructions in `test_action_trigger.py`: that fallback would silently ignore `config/set`. Add one test-local helper that builds the coordinator with a loaded `ConfigStore` and call it from those sites. `diagnostics.py` reads `entry.runtime_data.schedule_manager` (Sub-Phase B) instead of `hass.data`.
+- [x] Port every test listed in Context that reads or writes `hass.data[DOMAIN][...]` to `hass.data[DATA_SHARED]` (shared objects) or `entry.runtime_data` (schedule stack). Keep each test's assertion.
 
 #### Tests (`tests/test_shared_runtime.py`)
-- [ ] Two acquires for two entry ids, run with `asyncio.gather`, create one `ActionManager`. Patch `custom_components.abode_security.shared_runtime.ActionManager` and count constructions: exactly 1. This needs `shared_runtime.py` to import `ActionManager`, `ActionTriggerCoordinator` and `ConfigStore` at module level.
-- [ ] Releasing the first of two ids leaves the coordinator running (assert `async_stop` not called). Releasing the second stops it and removes `DATA_SHARED`.
-- [ ] Releasing an id twice does not raise and does not stop a runtime another id still holds.
-- [ ] A `_async_teardown_step` failure in the coordinator stop still cancels `unsub_purge`.
+- [x] Two acquires for two entry ids, run with `asyncio.gather`, create one `ActionManager`. Patch `custom_components.abode_security.shared_runtime.ActionManager` and count constructions: exactly 1. This needs `shared_runtime.py` to import `ActionManager`, `ActionTriggerCoordinator` and `ConfigStore` at module level.
+- [x] Releasing the first of two ids leaves the coordinator running (assert `async_stop` not called). Releasing the second stops it and removes `DATA_SHARED`.
+- [x] Releasing an id twice does not raise and does not stop a runtime another id still holds.
+- [x] A `_async_teardown_step` failure in the coordinator stop still cancels `unsub_purge`.
 
 ### Sub-Phase B: Per-account schedule stack and store
 
-- [ ] `AbodeSystem` (`models.py`) gains `schedule_manager: ScheduleManager | None = None`, `mode_changer`, `clock`, `schedule_clock` (same optional pattern). `async_setup_entry` builds them where it does today and assigns them to `entry.runtime_data` instead of `hass.data`.
+- [x] (done in A) `AbodeSystem` (`models.py`) gains `schedule_manager: ScheduleManager | None = None`, `mode_changer`, `clock`, `schedule_clock` (same optional pattern). `async_setup_entry` builds them where it does today and assigns them to `entry.runtime_data` instead of `hass.data`.
 - [ ] `SchedulesStore(hass, entry_id, migrations: MigrationsStore)` uses key `f"{STORAGE_KEY_SCHEDULES}.{entry_id}"`. Both new parameters are required and have no defaults. A default `entry_id` would bring back the shared legacy key. Update every `SchedulesStore(` call in `tests/` (`test_schedule_store.py` has 9). Keep `STORAGE_KEY_SCHEDULES` as the legacy name. `async_setup_entry` passes `entry.entry_id` and `shared.migrations`.
 - [ ] Corrupt-schedules issue per account: `async_raise_corrupt_issue` and `async_clear_corrupt_issue` (`scheduling/repair.py`) take `entry_id` and use issue id `f"{REPAIR_ISSUE_CORRUPT_SCHEDULES}_{entry_id}"` (translation key unchanged). With one fixed id, a clean load of one account's store would clear another account's issue. `async_clear_corrupt_issue` also deletes the old un-suffixed id, so an issue raised before the upgrade does not linger.
 - [ ] Legacy import, in `SchedulesStore.async_load`: when the per-entry file does not exist, `"schedules"` is not done, and a legacy `abode_security_schedules` file exists, load the legacy data with a read-only `Store(hass, 1, STORAGE_KEY_SCHEDULES)`, save it under the per-entry key, then `async_mark_done("schedules")`. Never write or remove the legacy file. When the per-entry file does not exist and `"schedules"` is done, start empty.
-- [ ] `websocket_schedules._get_schedule_manager` and `websocket_api._get_mode_changer` take `hass`, collect `entry.runtime_data` from loaded `abode_security` entries and return the sole one's object. With zero loaded entries they return `None`. With more than one they return `None` too and log at debug; Phase 3 replaces this with an `entry_id` parameter, and until Phase 9 a second entry cannot exist.
-- [ ] `_async_teardown_runtime(hass, abode_system, entry_id)`: shuts down `abode_system.schedule_manager` first, then events, logout, cleanup (unchanged order), then `await async_release_shared(hass, entry_id)`. `async_unload_entry` passes `entry.entry_id`. The `FAILED_UNLOAD` gate (`return False` before teardown when platforms fail to unload) is unchanged.
+- [x] (done in A) `websocket_schedules._get_schedule_manager` and `websocket_api._get_mode_changer` take `hass`, collect `entry.runtime_data` from loaded `abode_security` entries and return the sole one's object. With zero loaded entries they return `None`. With more than one they return `None` too and log at debug; Phase 3 replaces this with an `entry_id` parameter, and until Phase 9 a second entry cannot exist.
+- [x] (done in A) `_async_teardown_runtime(hass, abode_system, entry_id)`: shuts down `abode_system.schedule_manager` first, then events, logout, cleanup (unchanged order), then `await async_release_shared(hass, entry_id)`. `async_unload_entry` passes `entry.entry_id`. The `FAILED_UNLOAD` gate (`return False` before teardown when platforms fail to unload) is unchanged.
 - [ ] Release on failed setup: HA never calls `async_unload_entry` for an entry whose setup raised, so `async_setup_entry` wraps everything after `async_acquire_shared` in `try/except BaseException`. On any exception, it shuts down the schedule manager if one was started, calls `await async_release_shared(hass, entry.entry_id)` and re-raises. Without this, an entry stuck in `SETUP_RETRY` keeps the coordinator and purge timer alive after every other account unloads.
 - [ ] `async_remove_entry`: runs the teardown as today, then removes the account's schedules store with `Store(hass, 1, f"{STORAGE_KEY_SCHEDULES}.{entry.entry_id}").async_remove()`. It never touches the legacy file.
 

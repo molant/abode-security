@@ -26,11 +26,12 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 
 from . import action_repair, snapshot
-from .const import ALARM_SWITCH_DOMAIN, DOMAIN
+from .const import ALARM_SWITCH_DOMAIN
 from .helpers import find_abode_alarm_panel
 
 if TYPE_CHECKING:
     from .action_manager import AbodeAction, ActionManager
+    from .config_store import ConfigStore
 
 
 @dataclass(frozen=True)
@@ -94,15 +95,18 @@ class ActionTriggerCoordinator:
         self,
         hass: HomeAssistant,
         action_manager: ActionManager,
+        config_store: ConfigStore,
     ) -> None:
         """Initialize the coordinator.
 
         Args:
             hass: Home Assistant instance
             action_manager: ActionManager for querying actions
+            config_store: ConfigStore read for debounce_seconds at each trigger
         """
         self._hass = hass
         self._action_manager = action_manager
+        self._config_store = config_store
         self._unsub_state_change: Any = None
         self._pending_delays: dict[str, CALLBACK_TYPE] = {}
         self._last_trigger_times: dict[str, float] = {}
@@ -244,9 +248,7 @@ class ActionTriggerCoordinator:
         key = f"{action_id}:{sensor_id}"
         now = datetime.now(UTC).timestamp()
 
-        # Get debounce setting from config
-        config = self._hass.data.get(DOMAIN, {}).get("config", {})
-        debounce_seconds = config.get("debounce_seconds", 1.0)
+        debounce_seconds = self._config_store.get_config()["debounce_seconds"]
 
         last_trigger = self._last_trigger_times.get(key, 0)
         if now - last_trigger < debounce_seconds:
