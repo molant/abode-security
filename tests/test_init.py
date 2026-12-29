@@ -20,7 +20,12 @@ from custom_components.abode_security.abode.exceptions import (
     Exception as AbodeException,
 )
 from custom_components.abode_security.const import (
+    CONF_ENABLE_EVENTS,
+    CONF_POLLING_INTERVAL,
+    CONF_RETRY_COUNT,
     CONF_SNAPSHOT_RETENTION_DAYS,
+    DEFAULT_ENABLE_EVENTS,
+    DEFAULT_RETRY_COUNT,
     DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
 )
@@ -152,6 +157,66 @@ async def test_purge_task_fires_after_daily_interval(
     purge_mock.assert_called_once()
     _kw = purge_mock.call_args.kwargs
     assert _kw["retention_days"] == DEFAULT_SNAPSHOT_RETENTION_DAYS
+
+
+async def test_setup_reads_tuning_from_entry_options(
+    hass: HomeAssistant, mock_abode: object
+) -> None:
+    """Options-flow values win over entry.data; NumberSelector floats become ints."""
+    del mock_abode
+    mock_entry = await setup_platform(
+        hass,
+        ALARM_DOMAIN,
+        data={CONF_POLLING_INTERVAL: 45, CONF_RETRY_COUNT: 2},
+        options={
+            CONF_POLLING_INTERVAL: 90.0,
+            CONF_ENABLE_EVENTS: False,
+            CONF_RETRY_COUNT: 5.0,
+        },
+    )
+
+    system = mock_entry.runtime_data
+    assert system.polling_interval == 90
+    assert isinstance(system.polling_interval, int)
+    assert system.enable_events is False
+    assert system.retry_count == 5
+    assert isinstance(system.retry_count, int)
+
+
+async def test_setup_falls_back_to_entry_data_then_defaults(
+    hass: HomeAssistant, mock_abode: object
+) -> None:
+    """Entries without options keep their entry.data values, else the defaults."""
+    del mock_abode
+    mock_entry = await setup_platform(
+        hass, ALARM_DOMAIN, data={CONF_POLLING_INTERVAL: 45}
+    )
+
+    system = mock_entry.runtime_data
+    assert system.polling_interval == 45
+    assert system.enable_events == DEFAULT_ENABLE_EVENTS
+    assert system.retry_count == DEFAULT_RETRY_COUNT
+
+
+async def test_setup_skips_non_finite_tuning_values(
+    hass: HomeAssistant, mock_abode: object
+) -> None:
+    """A NaN or infinite option falls back to entry.data, then the default."""
+    del mock_abode
+    mock_entry = await setup_platform(
+        hass,
+        ALARM_DOMAIN,
+        data={CONF_POLLING_INTERVAL: 45},
+        options={
+            CONF_POLLING_INTERVAL: float("nan"),
+            CONF_RETRY_COUNT: float("inf"),
+        },
+    )
+
+    assert mock_entry.state is ConfigEntryState.LOADED
+    system = mock_entry.runtime_data
+    assert system.polling_interval == 45
+    assert system.retry_count == DEFAULT_RETRY_COUNT
 
 
 async def test_purge_task_uses_configured_retention(

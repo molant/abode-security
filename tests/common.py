@@ -1,6 +1,7 @@
 """Common methods used across tests for Abode Security."""
 
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
@@ -19,7 +20,13 @@ def load_fixture(filename: str, integration: str = "abode_security") -> str:  # 
     return fixture_file.read_text(encoding="utf-8")
 
 
-async def setup_platform(hass: HomeAssistant, platform: str) -> MockConfigEntry:
+async def setup_platform(
+    hass: HomeAssistant,
+    platform: str,
+    *,
+    data: dict[str, Any] | None = None,
+    options: dict[str, Any] | None = None,
+) -> MockConfigEntry:
     """Set up the Abode Security platform."""
     mock_entry = MockConfigEntry(
         domain=DOMAIN,
@@ -27,7 +34,9 @@ async def setup_platform(hass: HomeAssistant, platform: str) -> MockConfigEntry:
             CONF_USERNAME: "user@email.com",
             CONF_PASSWORD: "password",
             CONF_POLLING: False,
+            **(data or {}),
         },
+        options=options or {},
     )
     mock_entry.add_to_hass(hass)
 
