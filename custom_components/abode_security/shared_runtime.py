@@ -19,16 +19,12 @@ from homeassistant.util.hass_dict import HassKey
 from . import snapshot
 from .action_manager import ActionManager
 from .action_trigger import ActionTriggerCoordinator
-from .config_store import ConfigStore
-from .const import (
-    CONF_SNAPSHOT_RETENTION_DAYS,
-    DEFAULT_SNAPSHOT_RETENTION_DAYS,
-    DOMAIN,
-    LOGGER,
-)
+from .config_store import ConfigStore, valid_retention_days
+from .const import CONF_SNAPSHOT_RETENTION_DAYS, DOMAIN, LOGGER
 
 STORAGE_KEY_MIGRATIONS = "abode_security_migrations"
 STORAGE_VERSION_MIGRATIONS = 1
+MIGRATION_RETENTION = "retention"
 
 
 class MigrationsStore:
@@ -114,15 +110,30 @@ async def _async_teardown_step(description: str, step: Awaitable[object]) -> Non
         LOGGER.warning("Error during Abode teardown: %s", description, exc_info=True)
 
 
-def _async_start_purge_timer(hass: HomeAssistant, entry: ConfigEntry) -> CALLBACK_TYPE:
+async def _async_migrate_retention(
+    entry: ConfigEntry, config_store: ConfigStore, migrations: MigrationsStore
+) -> None:
+    """Copy the creating entry's legacy retention option into the ConfigStore once.
+
+    entry.options keeps the value, so a downgrade still finds it.
+    """
+    if migrations.is_done(MIGRATION_RETENTION):
+        return
+    value = entry.options.get(CONF_SNAPSHOT_RETENTION_DAYS)
+    # NumberSelector stored it as a float.
+    if valid_retention_days(value):
+        await config_store.async_set("snapshot_retention_days", int(value))
+    await migrations.async_mark_done(MIGRATION_RETENTION)
+
+
+def _async_start_purge_timer(
+    hass: HomeAssistant, config_store: ConfigStore
+) -> CALLBACK_TYPE:
     """Purge old snapshots daily and once now."""
 
     async def _purge_callback(now: datetime) -> None:
-        retention = int(
-            entry.options.get(
-                CONF_SNAPSHOT_RETENTION_DAYS, DEFAULT_SNAPSHOT_RETENTION_DAYS
-            )
-        )
+        # Read at each run so a config/set change applies without a reload.
+        retention = int(config_store.get_config()["snapshot_retention_days"])
         snapshot_dir = Path(hass.config.path("www/abode_security_snapshots"))
         deleted = await snapshot.async_purge_old(
             snapshot_dir, retention_days=retention, now=now
@@ -158,6 +169,7 @@ async def async_acquire_shared(
 
         config_store = ConfigStore(hass)
         await config_store.async_load()
+        await _async_migrate_retention(entry, config_store, migrations)
 
         coordinator = ActionTriggerCoordinator(hass, action_manager, config_store)
         action_manager.set_trigger_coordinator(coordinator)
@@ -168,7 +180,7 @@ async def async_acquire_shared(
             trigger=coordinator,
             config_store=config_store,
             migrations=migrations,
-            unsub_purge=_async_start_purge_timer(hass, entry),
+            unsub_purge=_async_start_purge_timer(hass, config_store),
             entry_ids={entry.entry_id},
         )
         hass.data[DATA_SHARED] = shared

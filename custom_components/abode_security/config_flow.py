@@ -37,7 +37,6 @@ from .const import (
     DEFAULT_ENABLE_EVENTS,
     DEFAULT_POLLING_INTERVAL,
     DEFAULT_RETRY_COUNT,
-    DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
     LOGGER,
 )
@@ -254,13 +253,20 @@ class AbodeOptionsFlowHandler(OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Handle basic options."""
         if user_input is not None:
-            # debug_logging and snapshot retention are read live; a reload would
-            # needlessly cancel pending delayed actions.
+            # debug_logging is read live; a reload would needlessly cancel
+            # pending delayed actions.
             entry = self.config_entry
             self.automatic_reload = setup_options(
                 user_input, entry.data
             ) != setup_options(entry.options, entry.data)
-            return self.async_create_entry(title="", data=user_input)
+            # Retention left the form for the shared ConfigStore; keep the old
+            # value so a downgrade still finds it.
+            kept = {
+                key: entry.options[key]
+                for key in (CONF_SNAPSHOT_RETENTION_DAYS,)
+                if key in entry.options
+            }
+            return self.async_create_entry(title="", data={**kept, **user_input})
 
         entry = self.config_entry
         polling_interval = entry_option(
@@ -268,9 +274,6 @@ class AbodeOptionsFlowHandler(OptionsFlowWithReload):
         )
         enable_events = entry_option(entry, CONF_ENABLE_EVENTS, DEFAULT_ENABLE_EVENTS)
         retry_count = entry_option(entry, CONF_RETRY_COUNT, DEFAULT_RETRY_COUNT)
-        snapshot_retention_days = self.config_entry.options.get(
-            CONF_SNAPSHOT_RETENTION_DAYS, DEFAULT_SNAPSHOT_RETENTION_DAYS
-        )
         debug_logging = self.config_entry.options.get(CONF_DEBUG_LOGGING, False)
 
         options_schema = vol.Schema(
@@ -290,13 +293,6 @@ class AbodeOptionsFlowHandler(OptionsFlowWithReload):
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=1, max=5, mode=selector.NumberSelectorMode.BOX
-                    ),
-                ),
-                vol.Optional(
-                    CONF_SNAPSHOT_RETENTION_DAYS, default=snapshot_retention_days
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1, max=365, step=1, mode=selector.NumberSelectorMode.BOX
                     ),
                 ),
                 vol.Optional(
