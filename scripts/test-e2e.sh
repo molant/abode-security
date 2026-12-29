@@ -7,7 +7,7 @@ echo "========================================="
 echo ""
 
 # Check if docker compose is installed
-if ! command -v docker compose &> /dev/null; then
+if ! docker compose version &> /dev/null; then
     echo "Error: docker compose not found"
     exit 1
 fi
