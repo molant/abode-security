@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from homeassistant.core import CALLBACK_TYPE
 
@@ -199,10 +199,26 @@ class AbodeSystem:
             self.event_filter_types if self.event_filter_types else None
         )
 
+    @property
+    def cms_cache_args(self) -> dict[str, Any]:
+        """Return the cache arguments for a CMS settings read.
+
+        In polling mode the cache must outlast one poll, so its switches share a
+        fetch, and lapse before the next; the last quarter absorbs timer jitter.
+        """
+        if self.polling:
+            return {
+                "ttl_seconds": self.polling_interval * 3 // 4,
+                "age_from_start": True,
+            }
+        return {"ttl_seconds": self.polling_interval}
+
     async def get_test_mode(self) -> bool:
         """Get test mode status with fallback."""
         try:
-            result = await self.abode.get_test_mode()
+            result = await self.abode.get_test_mode(
+                **(self.cms_cache_args if self.polling else {})
+            )
             LOGGER.debug(
                 "get_test_mode() returned: %s (type: %s)", result, type(result)
             )
@@ -229,9 +245,7 @@ class AbodeSystem:
     async def get_monitoring_active(self) -> bool:
         """Get monitoring active status with fallback."""
         try:
-            cms_settings = await self.abode.get_cms_settings(
-                ttl_seconds=self.polling_interval
-            )
+            cms_settings = await self.abode.get_cms_settings(**self.cms_cache_args)
             result = cms_settings.get("monitoringActive", False)
             LOGGER.debug(
                 "get_monitoring_active() returned: %s (cms=%s)", result, cms_settings
@@ -260,9 +274,7 @@ class AbodeSystem:
     async def get_send_media(self) -> bool:
         """Get send media status with fallback."""
         try:
-            cms_settings = await self.abode.get_cms_settings(
-                ttl_seconds=self.polling_interval
-            )
+            cms_settings = await self.abode.get_cms_settings(**self.cms_cache_args)
             result = cms_settings.get("sendMedia", False)
             LOGGER.debug("get_send_media() returned: %s", result)
             self.cms_settings_supported = True
@@ -289,9 +301,7 @@ class AbodeSystem:
     async def get_dispatch_without_verification(self) -> bool:
         """Get dispatch without verification status with fallback."""
         try:
-            cms_settings = await self.abode.get_cms_settings(
-                ttl_seconds=self.polling_interval
-            )
+            cms_settings = await self.abode.get_cms_settings(**self.cms_cache_args)
             result = cms_settings.get("dispatchWithoutVerification", False)
             LOGGER.debug("get_dispatch_without_verification() returned: %s", result)
             self.cms_settings_supported = True
@@ -320,9 +330,7 @@ class AbodeSystem:
     async def get_dispatch_police(self) -> bool:
         """Get dispatch police status with fallback."""
         try:
-            cms_settings = await self.abode.get_cms_settings(
-                ttl_seconds=self.polling_interval
-            )
+            cms_settings = await self.abode.get_cms_settings(**self.cms_cache_args)
             result = cms_settings.get("dispatchPolice", False)
             LOGGER.debug("get_dispatch_police() returned: %s", result)
             self.cms_settings_supported = True
@@ -349,9 +357,7 @@ class AbodeSystem:
     async def get_dispatch_fire(self) -> bool:
         """Get dispatch fire status with fallback."""
         try:
-            cms_settings = await self.abode.get_cms_settings(
-                ttl_seconds=self.polling_interval
-            )
+            cms_settings = await self.abode.get_cms_settings(**self.cms_cache_args)
             result = cms_settings.get("dispatchFire", False)
             LOGGER.debug("get_dispatch_fire() returned: %s", result)
             self.cms_settings_supported = True
@@ -378,9 +384,7 @@ class AbodeSystem:
     async def get_dispatch_medical(self) -> bool:
         """Get dispatch medical status with fallback."""
         try:
-            cms_settings = await self.abode.get_cms_settings(
-                ttl_seconds=self.polling_interval
-            )
+            cms_settings = await self.abode.get_cms_settings(**self.cms_cache_args)
             result = cms_settings.get("dispatchMedical", False)
             LOGGER.debug("get_dispatch_medical() returned: %s", result)
             self.cms_settings_supported = True
