@@ -12,8 +12,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from custom_components.abode_security.const import CONF_DEBUG_LOGGING, DOMAIN
+from custom_components.abode_security.const import CONF_DEBUG_LOGGING
 from custom_components.abode_security.services import _fire_test_notification
+from custom_components.abode_security.shared_runtime import DATA_SHARED
 
 
 def _make_call(
@@ -31,11 +32,7 @@ def _make_call(
 
     hass = Mock()
     hass.config_entries = config_entries
-    hass.data = (
-        {DOMAIN: {}}
-        if coordinator is None
-        else {DOMAIN: {"action_trigger": coordinator}}
-    )
+    hass.data = {} if coordinator is None else {DATA_SHARED: Mock(trigger=coordinator)}
 
     call = Mock()
     call.hass = hass

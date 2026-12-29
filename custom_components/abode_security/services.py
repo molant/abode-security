@@ -19,6 +19,7 @@ from .const import (
     LOGGER,
     TRIGGERABLE_ALARM_TYPES,
 )
+from .shared_runtime import DATA_SHARED
 
 if TYPE_CHECKING:
     from .models import AbodeSystem
@@ -206,8 +207,8 @@ async def _fire_test_notification(call: ServiceCall) -> None:
         )
         return
 
-    coordinator = call.hass.data.get(DOMAIN, {}).get("action_trigger")
-    if coordinator is None:
+    shared = call.hass.data.get(DATA_SHARED)
+    if shared is None:
         LOGGER.error("fire_test_notification: action trigger coordinator not ready")
         return
 
@@ -215,7 +216,7 @@ async def _fire_test_notification(call: ServiceCall) -> None:
     sensor_entity_id = call.data[ATTR_SENSOR_ENTITY_ID]
     mode = call.data[ATTR_MODE]
 
-    fired = await coordinator.async_fire_test_notification(
+    fired = await shared.trigger.async_fire_test_notification(
         action_id, sensor_entity_id, mode=mode
     )
     if not fired:
