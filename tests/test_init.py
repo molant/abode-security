@@ -12,11 +12,15 @@ from homeassistant.components.alarm_control_panel import (
     SCAN_INTERVAL as ALARM_SCAN_INTERVAL,
 )
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import CONF_USERNAME
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.abode_security import _async_register_frontend
 from custom_components.abode_security.abode.exceptions import (
@@ -35,6 +39,8 @@ from custom_components.abode_security.const import (
     DEFAULT_RETRY_COUNT,
     DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
+    REPAIR_ISSUE_CORRUPT_SCHEDULES,
+    STORAGE_KEY_SCHEDULES,
 )
 from custom_components.abode_security.scheduling.manager import ScheduleManager
 from custom_components.abode_security.services import SERVICE_SETTINGS
@@ -552,13 +558,13 @@ async def test_removing_a_cleanly_unloaded_entry_is_a_no_op(
 async def test_removing_an_entry_whose_setup_failed_late_is_safe(
     hass: HomeAssistant, mock_abode, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The third entry point into the teardown: removal from a failed setup.
+    """Removal after a setup that failed late tears nothing down twice.
 
     HA keeps ``runtime_data`` when ``async_unload`` short-circuits on a
-    non-LOADED state, so a setup that failed *after* it was assigned leaves a
-    half-initialised AbodeSystem attached and ``async_remove_entry`` tears it
-    down.  Nothing else closes the aiohttp session on that path, and anything
-    the teardown raised would be swallowed by HA and skip the rest of it (#206).
+    non-LOADED state, so the failed-setup branch tears the half-built runtime
+    down itself — closing the aiohttp session — and drops ``runtime_data``.
+    Removal then finds nothing; anything it raised would be swallowed by HA
+    (#206).
     """
     with patch.object(
         hass.config_entries,
@@ -568,9 +574,8 @@ async def test_removing_an_entry_whose_setup_failed_late_is_safe(
         mock_entry = await setup_platform(hass, ALARM_DOMAIN)
 
     assert mock_entry.state is ConfigEntryState.SETUP_ERROR
-    # The precondition the docstring rests on: setup got far enough to attach a
-    # runtime, so the teardown really does run against a half-built one.
-    assert hasattr(mock_entry, "runtime_data")
+    mock_abode.cleanup.assert_called_once()
+    assert not hasattr(mock_entry, "runtime_data")
 
     with caplog.at_level(logging.ERROR, logger="homeassistant.config_entries"):
         await hass.config_entries.async_remove(mock_entry.entry_id)
@@ -617,3 +622,133 @@ async def test_teardown_completes_when_the_abode_session_fails_to_close(
         async_fire_time_changed(hass, dt_util.utcnow() + timedelta(hours=25))
         await hass.async_block_till_done()
     purge_mock.assert_not_called()
+
+
+async def test_failed_setup_runs_the_full_teardown(
+    hass: HomeAssistant, mock_abode
+) -> None:
+    """HA never unloads an entry whose setup raised, so setup tears down itself.
+
+    Otherwise an entry stuck in SETUP_RETRY leaks a client session per retry
+    and keeps the coordinator and purge timer alive after every other account
+    unloads.
+    """
+    stop = AsyncMock()
+    with (
+        patch.object(
+            ScheduleManager, "async_setup", AsyncMock(side_effect=RuntimeError("boom"))
+        ),
+        patch(
+            "custom_components.abode_security.shared_runtime."
+            "ActionTriggerCoordinator.async_stop",
+            stop,
+        ),
+    ):
+        mock_entry = await setup_platform(hass, ALARM_DOMAIN)
+
+    assert mock_entry.state is ConfigEntryState.SETUP_ERROR
+    assert DATA_SHARED not in hass.data
+    stop.assert_awaited_once()
+    mock_abode.logout.assert_awaited_once()
+    mock_abode.cleanup.assert_awaited_once()
+
+
+async def test_removing_an_entry_deletes_only_its_schedules_store(
+    hass: HomeAssistant,
+    mock_abode,  # noqa: ARG001
+    hass_storage,
+) -> None:
+    """The account's own store goes; the legacy file never does."""
+    hass_storage[STORAGE_KEY_SCHEDULES] = {
+        "version": 1,
+        "key": STORAGE_KEY_SCHEDULES,
+        "data": {"schedules": {}},
+    }
+    mock_entry = await setup_platform(hass, ALARM_DOMAIN)
+    per_entry_key = f"{STORAGE_KEY_SCHEDULES}.{mock_entry.entry_id}"
+    assert per_entry_key in hass_storage
+    issue_id = f"{REPAIR_ISSUE_CORRUPT_SCHEDULES}_{mock_entry.entry_id}"
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id,
+        is_fixable=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key=REPAIR_ISSUE_CORRUPT_SCHEDULES,
+    )
+
+    await hass.config_entries.async_remove(mock_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert per_entry_key not in hass_storage
+    assert STORAGE_KEY_SCHEDULES in hass_storage
+    # Nothing would ever load this entry's store again to clear its issue.
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+
+
+async def test_late_setup_failure_unloads_the_forwarded_platforms(
+    hass: HomeAssistant, mock_abode
+) -> None:
+    """No entity is left holding the client the failed-setup teardown closes."""
+    with patch(
+        "custom_components.abode_security._enable_abode_entities",
+        AsyncMock(side_effect=RuntimeError("boom")),
+    ):
+        mock_entry = await setup_platform(hass, ALARM_DOMAIN)
+
+    assert mock_entry.state is ConfigEntryState.SETUP_ERROR
+    mock_abode.cleanup.assert_awaited_once()
+    state = hass.states.get("alarm_control_panel.test_alarm")
+    assert state is None or state.state == "unavailable"
+
+
+async def test_unloading_one_of_two_entries_keeps_the_other_running(
+    hass: HomeAssistant,
+    mock_abode,  # noqa: ARG001
+) -> None:
+    """The shared coordinator and the other account's schedules stay up.
+
+    Both entries share the one mock_abode client, so platforms are not
+    forwarded: their unique_ids would collide until Phase 6.
+    """
+    entries = [
+        MockConfigEntry(
+            domain=DOMAIN,
+            data={CONF_USERNAME: user, CONF_PASSWORD: "password", CONF_POLLING: False},
+        )
+        for user in ("a@example.com", "b@example.com")
+    ]
+    for entry in entries:
+        entry.add_to_hass(hass)
+
+    mock_sio = MagicMock()
+    mock_sio.SocketIO.return_value.stop = AsyncMock()
+    with (
+        patch("custom_components.abode_security.PLATFORMS", []),
+        patch("custom_components.abode_security.abode.event_controller.sio", mock_sio),
+    ):
+        for entry in entries:
+            if entry.state is not ConfigEntryState.LOADED:
+                assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert all(e.state is ConfigEntryState.LOADED for e in entries)
+
+        first, second = entries
+        shared = hass.data[DATA_SHARED]
+        second_manager = second.runtime_data.schedule_manager
+        stop = AsyncMock()
+        shutdown = AsyncMock()
+        with (
+            patch.object(shared.trigger, "async_stop", stop),
+            patch.object(second_manager, "async_shutdown", shutdown),
+        ):
+            assert await hass.config_entries.async_unload(first.entry_id)
+
+        stop.assert_not_called()
+        shutdown.assert_not_called()
+        assert hass.data[DATA_SHARED] is shared
+        assert shared.entry_ids == {second.entry_id}
+        assert second.runtime_data.schedule_manager is second_manager
+
+        assert await hass.config_entries.async_unload(second.entry_id)
+    assert DATA_SHARED not in hass.data

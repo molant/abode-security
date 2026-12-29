@@ -44,6 +44,8 @@ class MigrationsStore:
             hass, STORAGE_VERSION_MIGRATIONS, STORAGE_KEY_MIGRATIONS
         )
         self._done: list[str] = []
+        # Held by a migration across its is_done check and mark, which await.
+        self.lock = asyncio.Lock()
 
     async def async_load(self) -> None:
         """Load the markers; missing or malformed data counts as none done."""

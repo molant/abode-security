@@ -35,12 +35,11 @@ from custom_components.abode_security.scheduling.clock import HAClock
 from custom_components.abode_security.scheduling.manager import ScheduleManager
 from custom_components.abode_security.scheduling.models import ChangeSource
 from custom_components.abode_security.scheduling.scheduler import HAScheduleClock
-from custom_components.abode_security.scheduling.store import SchedulesStore
 from custom_components.abode_security.websocket_api import (
     async_register_websocket_commands,
 )
 
-from .common import install_loaded_entry
+from .common import install_loaded_entry, make_schedules_store
 
 # Arm/disarm times in 2030 so they're safely in the future.
 _ARM_DT = datetime(2030, 1, 7, 22, 0, 0, tzinfo=UTC)
@@ -84,7 +83,7 @@ async def schedule_mgr(hass: HomeAssistant):
     # Use UTC so _ARM_DT / _DISARM_DT (UTC) equal the local wall-clock times that
     # async_track_time_change fires on (HA fires at local 22:00 / 06:00).
     await hass.config.async_set_time_zone("UTC")
-    store = SchedulesStore(hass)
+    store = make_schedules_store(hass)
     mode_changer = _StateUpdatingModeChanger(hass)
     mgr = ScheduleManager(
         hass, store, HAClock(hass), HAScheduleClock(hass), mode_changer
