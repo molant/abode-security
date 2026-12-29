@@ -1,5 +1,6 @@
 """Tests for the Abode Security module."""
 
+import asyncio
 import logging
 from datetime import timedelta
 from http import HTTPStatus
@@ -13,6 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
+from custom_components.abode_security import _async_register_frontend
 from custom_components.abode_security.abode.exceptions import (
     AuthenticationException as AbodeAuthenticationException,
 )
@@ -99,11 +101,34 @@ async def test_frontend_registered_once_across_reload(
     hass.http.async_register_static_paths.assert_awaited_once()
 
 
+async def test_frontend_registration_concurrent_calls_register_once(
+    hass: HomeAssistant,
+) -> None:
+    """Two setups racing through the awaited static step register it once."""
+    release = asyncio.Event()
+
+    async def slow_register(_configs) -> None:
+        await release.wait()
+
+    hass.http = Mock(async_register_static_paths=AsyncMock(side_effect=slow_register))
+    with patch(
+        "homeassistant.components.frontend.async_register_built_in_panel"
+    ) as register_panel:
+        first = asyncio.ensure_future(_async_register_frontend(hass))
+        second = asyncio.ensure_future(_async_register_frontend(hass))
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(first, second)
+
+    hass.http.async_register_static_paths.assert_awaited_once()
+    register_panel.assert_called_once()
+
+
 async def test_frontend_registration_retried_after_failure(
     hass: HomeAssistant,
     mock_abode,  # noqa: ARG001
 ) -> None:
-    """A failed registration does not set the flag, so the next setup retries."""
+    """A failed panel registration is retried; the static route is not re-added."""
     hass.http = Mock(async_register_static_paths=AsyncMock())
     with patch(
         "homeassistant.components.frontend.async_register_built_in_panel",
@@ -115,7 +140,7 @@ async def test_frontend_registration_retried_after_failure(
         await _setup_entry_again(hass, mock_entry.entry_id)
 
     assert register_panel.call_count == 2
-    assert hass.http.async_register_static_paths.await_count == 2
+    hass.http.async_register_static_paths.assert_awaited_once()
 
 
 async def test_unload_quiesces_schedules_before_the_session(
