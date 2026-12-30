@@ -135,7 +135,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     abode_client = None
     try:
         # Create client with native async support
-        abode_client = Abode(username, password, False, False, False)
+        abode_client = Abode(
+            username,
+            password,
+            False,
+            False,
+            False,
+            retry_count=options.retry_count,
+        )
 
         # Initialize async session and perform login + device/automation fetch
         await abode_client._async_initialize()
