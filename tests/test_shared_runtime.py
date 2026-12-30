@@ -47,7 +47,7 @@ def fake_coordinator():
 async def test_concurrent_acquires_build_one_runtime(hass: HomeAssistant) -> None:
     """Two entries setting up at once share one ActionManager."""
 
-    async def _yielding_setup() -> None:
+    async def _yielding_setup(*_args: object) -> None:
         # Yield so the second acquire runs while the first is mid-build.
         await asyncio.sleep(0)
 
@@ -68,6 +68,21 @@ async def test_concurrent_acquires_build_one_runtime(hass: HomeAssistant) -> Non
     assert len(first.entry_ids) == 2
     assert first.unsub_purge is not None
     first.unsub_purge()
+
+
+@pytest.mark.usefixtures("fake_coordinator")
+async def test_acquire_imports_legacy_actions_onto_the_creating_entry(
+    hass: HomeAssistant,
+) -> None:
+    """The action manager gets the marker store and the creating entry's id."""
+    manager = MagicMock()
+    manager.async_setup = AsyncMock()
+    entry = _entry(hass)
+    with patch(f"{_MODULE}.ActionManager", return_value=manager):
+        shared = await async_acquire_shared(hass, entry)
+
+    manager.async_setup.assert_awaited_once_with(shared.migrations, entry.entry_id)
+    await async_release_shared(hass, entry.entry_id)
 
 
 async def test_release_stops_coordinator_only_after_last_entry(

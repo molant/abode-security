@@ -165,7 +165,7 @@ async def async_acquire_shared(
         await migrations.async_load()
 
         action_manager = ActionManager(hass)
-        await action_manager.async_setup()
+        await action_manager.async_setup(migrations, entry.entry_id)
 
         config_store = ConfigStore(hass)
         await config_store.async_load()
