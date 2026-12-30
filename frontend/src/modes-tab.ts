@@ -1,7 +1,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { PropertyValues } from 'lit';
-import type { HomeAssistant, AbodeMode, AbodeAction, Mode } from './types';
+import type { HomeAssistant, Account, AbodeMode, AbodeAction, Mode } from './types';
 import { actionModes } from './types';
 import { fetchModes, fetchActions, setMode } from './api';
 import './abode-modal';
@@ -34,6 +34,8 @@ const PENDING_TIMEOUT_MS = 90_000;
 @customElement('abode-modes-tab')
 export class ModesTab extends LitElement {
   @property({ attribute: false }) hass!: HomeAssistant;
+  // Loaded accounts from the panel; null until it has fetched them.
+  @property({ attribute: false }) accounts: Account[] | null = null;
   @state() private _modes: AbodeMode[] = [];
   @state() private _actions: AbodeAction[] = [];
   @state() private _loading = true;

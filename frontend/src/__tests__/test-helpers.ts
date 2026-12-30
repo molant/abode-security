@@ -51,7 +51,7 @@ export function createMockHass(
       return { accounts: createMockAccounts() };
     }
     if (params.type === 'abode_security/config/get') {
-      return { debounce_seconds: 1.0, debug_logging: false };
+      return { debounce_seconds: 1.0, snapshot_retention_days: 30, debug_logging: false };
     }
     if (params.type === 'abode_security/entities/cameras') {
       return { cameras: [] };

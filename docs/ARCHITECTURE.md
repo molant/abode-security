@@ -469,6 +469,8 @@ Mutating commands (`create`, `update`, `delete`, `toggle`, `config/set`) require
 
 The panel comes from `find_abode_alarm_panel(hass, entry_id)`: the `alarm_control_panel` registry entry of platform `abode_security` that belongs to that config entry. That path has no fallback to matching `alarm_control_panel.abode*` entity_ids, because the prefix cannot tell accounts apart and arming the wrong base unit is worse than finding no panel. `accounts/list` lists every account, loaded or not, sorted by title, with `config_entry_id`, `title`, `panel_entity_id`, `loaded` and `username`; `username` is `None` for non-admins.
 
+Each `entities/sensors` item carries `source`, which the action editor shows as a tag: the config entry title for this integration's sensors, else the registry `platform` (`zha`, `mqtt`, …), else `"other"` for a sensor with no registry entry.
+
 **Hidden-entity asymmetry.** `entities/sensors` filters out entries where `hidden_by is not None` so users can't accidentally pick a sensor they've intentionally hidden from the UI. The `ActionTriggerCoordinator` *does not* apply the same filter — it listens on `EVENT_STATE_CHANGED` regardless of `hidden_by`, so existing actions referencing a now-hidden sensor keep firing. Hiding an entity is a UI-clutter decision, not a "retire this automation" signal.
 
 ### Config flow (`config_flow.py`, `config_store.py`)
@@ -495,6 +497,8 @@ Three tabs:
 - **Actions** — list with enable/disable/edit/delete/test, plus a form editor that multi-selects sensors and alarm entities
 - **Modes** — Standby / Home / Away with active indicator and per-mode action counts; the tab also hosts the **Schedules section** (see below)
 - **Cameras** — lists every camera entity in HA (`entities/cameras` WS endpoint). The integration is camera-source-agnostic — any camera is a valid notification deep-link target. Each card renders HA's native `<ha-camera-stream>` element (the same renderer the picture-entity Lovelace card uses with `camera_view: auto`), so auth, HLS/WebRTC fallback, and stream lifecycle are delegated to HA. Tapping a card dispatches `hass-more-info` for that entity, matching picture-entity's `tap_action: more-info`. Deep-link URL scheme: `?tab=cameras&camera=<entity_id>` — parsed at field-init time to mount directly on the target tab without a flash. On deep-link arrival the matching card scrolls/highlights *and* the component fires `hass-more-info` once so the user lands on the live-stream popup; closing the popup reveals the grid below. Notification blueprint sets `url`/`clickAction` to this path.
+
+The panel fetches `accounts/list` once on connect and hands the loaded accounts to the tabs; accounts that are not loaded appear in no tab.
 
 Communication is **WebSocket-only** via `hass.callWS()`; no custom REST endpoints. Command schemas live in `frontend/src/api.ts`.
 

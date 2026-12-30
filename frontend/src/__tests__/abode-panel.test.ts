@@ -10,7 +10,8 @@ import { expect, fixture, html } from '@open-wc/testing';
 
 import '../abode-panel.js';
 import type { AbodeConfigurationPanel } from '../abode-panel.js';
-import { createMockHass, elementUpdated } from './test-helpers.js';
+import type { Account } from '../types.js';
+import { createMockAccounts, createMockHass, elementUpdated } from './test-helpers.js';
 
 describe('AbodeConfigurationPanel', () => {
   describe('tab bar (#120)', () => {
@@ -73,6 +74,66 @@ describe('AbodeConfigurationPanel', () => {
       expect(camerasBtn?.getAttribute('aria-selected')).to.equal('true');
       expect(el.shadowRoot?.querySelector('abode-cameras-tab')).to.exist;
       expect(el.shadowRoot?.querySelector('abode-modes-tab')).to.not.exist;
+    });
+  });
+
+  describe('accounts', () => {
+    const notLoaded: Account = {
+      config_entry_id: 'entry-2',
+      title: 'Garage',
+      username: 'garage@example.com',
+      panel_entity_id: null,
+      loaded: false,
+    };
+
+    function hassWithAccounts(calls: string[]) {
+      const base = createMockHass();
+      return createMockHass({
+        callWS: async <T>(params: { type: string; [key: string]: unknown }): Promise<T> => {
+          calls.push(params.type);
+          if (params.type === 'abode_security/accounts/list') {
+            return { accounts: [...createMockAccounts(), notLoaded] } as T;
+          }
+          return base.callWS<T>(params);
+        },
+      });
+    }
+
+    it('fetches accounts once on connect and passes only loaded ones to the tabs', async () => {
+      const calls: string[] = [];
+      const el = await fixture<AbodeConfigurationPanel>(html`
+        <abode-configuration-panel .hass=${hassWithAccounts(calls)}></abode-configuration-panel>
+      `);
+      await elementUpdated(el);
+
+      const modesTab = el.shadowRoot?.querySelector('abode-modes-tab');
+      expect(modesTab?.accounts?.map((a) => a.config_entry_id)).to.deep.equal(['entry-1']);
+
+      el.shadowRoot?.querySelector<HTMLButtonElement>('#actions-tab')?.click();
+      await elementUpdated(el);
+      const actionsTab = el.shadowRoot?.querySelector('abode-actions-tab');
+      expect(actionsTab?.accounts?.map((a) => a.config_entry_id)).to.deep.equal(['entry-1']);
+
+      expect(calls.filter((t) => t === 'abode_security/accounts/list')).to.have.length(1);
+    });
+
+    it('shows an alert and gives the tabs no accounts when the fetch fails', async () => {
+      const base = createMockHass();
+      const hass = createMockHass({
+        callWS: async <T>(params: { type: string; [key: string]: unknown }): Promise<T> => {
+          if (params.type === 'abode_security/accounts/list') {
+            throw { code: 'unknown_error', message: 'boom' };
+          }
+          return base.callWS<T>(params);
+        },
+      });
+      const el = await fixture<AbodeConfigurationPanel>(html`
+        <abode-configuration-panel .hass=${hass}></abode-configuration-panel>
+      `);
+      await elementUpdated(el);
+
+      expect(el.shadowRoot?.querySelector('.error[role="alert"]')?.textContent).to.contain('boom');
+      expect(el.shadowRoot?.querySelector('abode-modes-tab')?.accounts).to.deep.equal([]);
     });
   });
 });
