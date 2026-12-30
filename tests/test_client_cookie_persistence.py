@@ -84,8 +84,6 @@ async def test_login_restores_device_identity_and_cookies(hass):
 
     assert calls[0][0]["uuid"] == calls[1][0]["uuid"]
     assert calls[1][1]["remember"].value == "remembered-device"
-    assert store._store._private
-    assert store._store._atomic_writes
 
     other = Client(
         "other@example.com",
@@ -97,6 +95,13 @@ async def test_login_restores_device_identity_and_cookies(hass):
         assert not other._session.cookie_jar.filter_cookies(URL(urls.BASE))
     finally:
         await other.cleanup()
+
+
+async def test_cookie_file_is_private_and_written_atomically(hass):
+    with patch("custom_components.abode_security.cookie_store.Store") as store_cls:
+        CookieStore(hass, "first@example.com")
+
+    assert store_cls.call_args.kwargs == {"private": True, "atomic_writes": True}
 
 
 async def test_mfa_challenge_cookies_survive_config_flow_client(hass):

@@ -77,18 +77,13 @@ jobs:
 
       - name: Run pip-audit
         # `--ignore-vuln` entries are HA-pinned transitive CVEs. Removed
-        # individually when `pytest-homeassistant-custom-component` bumps
-        # to a release whose lockstep resolves the dep. Triage tracked
-        # in #79.
+        # individually when `pytest-homeassistant` bumps to a release whose
+        # lockstep resolves the dep. Triage tracked in #79.
         #
         # Current entries:
-        #   CVE-2026-112390..112406, CVE-2026-112891..112900, CVE-2026-96638,
-        #   CVE-2026-96640, CVE-2026-96778, CVE-2026-128066, CVE-2026-128067,
-        #   GHSA-78g4-xqwv-q3g8, PYSEC-2026-4326..4343, PYSEC-2026-4363
-        #     — pillow 12.3.0 (HA pins; fix 13.0.0, HA 2026.11.0)
-        #   CVE-2026-137940 — pillow 12.3.0 (HA pins; no fixed release yet)
-        #   PYSEC-2026-4403, PYSEC-2026-4405, PYSEC-2026-4406 — orjson 3.11.9
-        #     (HA pins; no fixed release, 3.13.0 still affected)
+        #   CVE-2026-137940 — pillow 13.0.0 (HA pins; no fixed release yet)
+        #   PYSEC-2026-4403..4406 — orjson 3.13.0 (HA pins; no fixed release;
+        #     HA aliases `import orjson` to meteorjson)
         #
         # `--python 3.14` is load-bearing: pip-audit resolves the requirement
         # set in a throwaway venv, and on a default (older) interpreter that
@@ -96,50 +91,9 @@ jobs:
         # job would error before scanning anything.
         run: |
           uvx --python 3.14 pip-audit --requirement /tmp/requirements-locked.txt --strict \
-            --ignore-vuln CVE-2026-112390 \
-            --ignore-vuln CVE-2026-112391 \
-            --ignore-vuln CVE-2026-112393 \
-            --ignore-vuln CVE-2026-112395 \
-            --ignore-vuln CVE-2026-112399 \
-            --ignore-vuln CVE-2026-112400 \
-            --ignore-vuln CVE-2026-112401 \
-            --ignore-vuln CVE-2026-112404 \
-            --ignore-vuln CVE-2026-112406 \
-            --ignore-vuln CVE-2026-112891 \
-            --ignore-vuln CVE-2026-112892 \
-            --ignore-vuln CVE-2026-112893 \
-            --ignore-vuln CVE-2026-112894 \
-            --ignore-vuln CVE-2026-112895 \
-            --ignore-vuln CVE-2026-112897 \
-            --ignore-vuln CVE-2026-112899 \
-            --ignore-vuln CVE-2026-112900 \
-            --ignore-vuln CVE-2026-96638 \
-            --ignore-vuln CVE-2026-96640 \
-            --ignore-vuln CVE-2026-96778 \
-            --ignore-vuln CVE-2026-128066 \
-            --ignore-vuln CVE-2026-128067 \
             --ignore-vuln CVE-2026-137940 \
-            --ignore-vuln GHSA-78g4-xqwv-q3g8 \
-            --ignore-vuln PYSEC-2026-4326 \
-            --ignore-vuln PYSEC-2026-4327 \
-            --ignore-vuln PYSEC-2026-4328 \
-            --ignore-vuln PYSEC-2026-4329 \
-            --ignore-vuln PYSEC-2026-4330 \
-            --ignore-vuln PYSEC-2026-4331 \
-            --ignore-vuln PYSEC-2026-4332 \
-            --ignore-vuln PYSEC-2026-4333 \
-            --ignore-vuln PYSEC-2026-4334 \
-            --ignore-vuln PYSEC-2026-4335 \
-            --ignore-vuln PYSEC-2026-4336 \
-            --ignore-vuln PYSEC-2026-4337 \
-            --ignore-vuln PYSEC-2026-4338 \
-            --ignore-vuln PYSEC-2026-4339 \
-            --ignore-vuln PYSEC-2026-4340 \
-            --ignore-vuln PYSEC-2026-4341 \
-            --ignore-vuln PYSEC-2026-4342 \
-            --ignore-vuln PYSEC-2026-4343 \
-            --ignore-vuln PYSEC-2026-4363 \
             --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4404 \
             --ignore-vuln PYSEC-2026-4405 \
             --ignore-vuln PYSEC-2026-4406
 

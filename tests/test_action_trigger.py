@@ -10,7 +10,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.abode_security.action_manager import ActionManager
 from custom_components.abode_security.action_trigger import ActionTriggerCoordinator
@@ -21,7 +21,7 @@ async def async_fire_time_changed_and_wait(
     hass: HomeAssistant, delta: timedelta
 ) -> None:
     """Fire time changed event and wait for processing."""
-    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+    from pytest_homeassistant.common import async_fire_time_changed
 
     future = dt_util.utcnow() + delta
     async_fire_time_changed(hass, future)
@@ -1068,7 +1068,7 @@ class TestActionExecution:
 
     async def test_event_payload_area_resolved_via_device_fallback(self, hass) -> None:
         """sensor_area_id/name populate via device when entity has no direct area."""
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         manager = _get_manager(hass)
         coordinator = ActionTriggerCoordinator(hass, manager)

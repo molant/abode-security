@@ -420,6 +420,40 @@ async def test_options_flow_defaults_fall_back_to_entry_data(
     assert defaults[CONF_RETRY_COUNT] == 2
 
 
+async def test_options_flow_prefill_skips_malformed_stored_values(
+    hass: HomeAssistant,
+) -> None:
+    """A stored null pre-fills the value setup uses, so the form can be saved."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_USERNAME: "user@email.com",
+            CONF_PASSWORD: "password",
+            CONF_POLLING_INTERVAL: 45,
+            CONF_RETRY_COUNT: 2,
+        },
+        options={CONF_POLLING_INTERVAL: None, CONF_RETRY_COUNT: None},
+    )
+    entry.add_to_hass(hass)
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+
+    defaults = {
+        (k.schema if hasattr(k, "schema") else k): k.default()
+        for k in result["data_schema"].schema
+    }
+    assert defaults[CONF_POLLING_INTERVAL] == 45
+    assert defaults[CONF_RETRY_COUNT] == 2
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={CONF_SNAPSHOT_RETENTION_DAYS: 60}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_POLLING_INTERVAL] == 45
+    assert entry.options[CONF_RETRY_COUNT] == 2
+
+
 async def test_options_flow_reloads_entry_on_save(hass: HomeAssistant) -> None:
     """Saving the options dialog reloads the entry so new values apply at once."""
     entry = MockConfigEntry(

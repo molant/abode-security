@@ -1,9 +1,9 @@
 # Dependabot configuration — see issues #59 and #218.
 #
 # Grouping is used to reduce PR noise. Group majors still produce one PR
-# per group when an update arrives. `pytest-homeassistant-custom-component`
-# is split into its own group because it pins exactly and bumps with every
-# Home Assistant Core release; treating it separately keeps the regular
+# per group when an update arrives. `pytest-homeassistant` is
+# split into its own group because it pins exactly and bumps with every Home
+# Assistant Core release; treating it separately keeps the regular
 # dev-deps group quiet between HA bumps.
 version: 2
 
@@ -31,8 +31,8 @@ updates:
       # update needs no advisory at all.
       #
       # Cost is churn, and it is smaller than the size of uv.lock suggests:
-      # pytest-homeassistant-custom-component pins most of the tree exactly,
-      # so only the loose ones (pip, pipdeptree, ...) can move, and the
+      # pytest-homeassistant pins most of the tree exactly,
+      # so only the loose ones can move, and the
       # dev-deps group collects them into one PR.
       - dependency-type: "all"
     ignore:
@@ -47,21 +47,15 @@ updates:
       # file if you use the wildcard here.
       - dependency-name: "pyturbojpeg"
         versions: [">=2.0"]
-      # Transitive via home-assistant-bluetooth, which leaves it unpinned.
-      # pytest-homeassistant-custom-component patches
-      # `habluetooth.util.recover_adapter`, which 10.0 removed, so every test
-      # using its fixtures errors. Revisit when the HA pin moves past it.
-      - dependency-name: "habluetooth"
-        versions: [">=10"]
     groups:
       dev-deps:
         patterns:
           - "*"
         exclude-patterns:
-          - "pytest-homeassistant-custom-component"
+          - "pytest-homeassistant"
       ha-pin:
         patterns:
-          - "pytest-homeassistant-custom-component"
+          - "pytest-homeassistant"
 
   # Mock Abode server (tests/mock_server/pyproject.toml + uv.lock).
   - package-ecosystem: uv

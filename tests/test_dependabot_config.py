@@ -58,7 +58,7 @@ def test_python_updater_covers_transitive_dependencies(
     }
     assert "all" in allowed, (
         "the Python updater must allow `dependency-type: all` so transitive "
-        "packages that exist only in uv.lock (pip, pipdeptree, ...) get bumped "
+        "packages that exist only in uv.lock get bumped "
         "without waiting on a GitHub Advisory Database entry"
     )
 
@@ -76,9 +76,7 @@ def test_pyturbojpeg_ignore_survives(python_updater: dict[str, Any]) -> None:
 
 
 def test_grouping_survives(python_updater: dict[str, Any]) -> None:
-    """`pytest-homeassistant-custom-component` stays out of the dev-deps group."""
+    """`pytest-homeassistant` stays out of the dev-deps group."""
     groups = python_updater["groups"]
-    assert groups["dev-deps"]["exclude-patterns"] == [
-        "pytest-homeassistant-custom-component"
-    ]
-    assert groups["ha-pin"]["patterns"] == ["pytest-homeassistant-custom-component"]
+    assert groups["dev-deps"]["exclude-patterns"] == ["pytest-homeassistant"]
+    assert groups["ha-pin"]["patterns"] == ["pytest-homeassistant"]

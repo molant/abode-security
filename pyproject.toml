@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Custom Home Assistant integration for Abode Security Systems"
 readme = "README.md"
 # Constrained by the homeassistant release that
-# pytest-homeassistant-custom-component pins (requires Python 3.14.2+). Bump
+# pytest-homeassistant pins (requires Python 3.14.2+). Bump
 # in lock-step with the pinned HA version. The HA *runtime* version target is governed by
 # `minimum_home_assistant_version` in manifest.json, not this field.
 requires-python = ">=3.14.2"
@@ -36,15 +36,15 @@ dev = [
 
     # Testing
     # pytest, pytest-cov, pytest-asyncio and pytest-aiohttp are pinned exactly
-    # by pytest-homeassistant-custom-component — match its pins rather than
+    # by pytest-homeassistant — match its pins rather than
     # PyPI's latest, or uv resolution conflicts.
-    "pytest==9.0.3",
-    # pytest-homeassistant-custom-component pins homeassistant exactly (and
+    "pytest==9.2.0",
+    # pytest-homeassistant pins homeassistant exactly (and
     # therefore all of HA's transitive deps: aiohttp, aiodns, pycares, etc.).
     # Keep this current with the latest HA to avoid transitive-version drift.
-    "pytest-homeassistant-custom-component==0.13.375",
+    "pytest-homeassistant==2026.12.4",
     "pytest-cov==7.1.0",
-    "pytest-asyncio==1.4.0",
+    "pytest-asyncio==1.5.0",
     "pytest-aiohttp==1.1.1",
     "aioresponses==0.7.9",
 
@@ -53,7 +53,7 @@ dev = [
 
     # Used directly by config_flow.py and conftest.py.
     # Lower-bound only: homeassistant pins requests to a specific patch version
-    # via pytest-homeassistant-custom-component, and that patch changes across
+    # via pytest-homeassistant, and that patch changes across
     # HA releases.
     "requests>=2.32.3",
 
@@ -71,7 +71,7 @@ dev = [
     # content. Available transitively via homeassistant, but declared here so
     # the test dependency is explicit. Pin matches HA's own constraint to avoid
     # dev/prod drift.
-    "pillow==12.3.0",
+    "pillow==13.0.0",
 
     # Imported directly by the aioresponses shim and its test
     # (tests/aioresponses_compat.py, tests/test_aioresponses_compat.py) to
@@ -97,7 +97,9 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "--cov=custom_components/abode_security --cov-report=term-missing -m 'not integration'"
+asyncio_default_fixture_loop_scope = "function"
+# Home Assistant must install its httpx alias before respx is imported.
+addopts = "--cov=custom_components/abode_security --cov-report=term-missing -m 'not integration' -p no:respx"
 markers = [
     "integration: Integration tests requiring mock server (deselect with '-m \"not integration\"')",
     "unit: Fast unit tests with mocked responses",

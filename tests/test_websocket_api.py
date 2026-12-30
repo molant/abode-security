@@ -1339,7 +1339,7 @@ class TestWebSocketSensorsAPI:
 
         # Register a config entry so device_registry has something to attach
         # the device to (HA requires it for async_get_or_create).
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         mock_entry = MockConfigEntry(domain="abode_security", data={})
         mock_entry.add_to_hass(hass)
@@ -1967,7 +1967,7 @@ class TestWebSocketConfigAPI:
         self, hass, hass_ws_client
     ) -> None:
         """debug_logging mirrors the config entry option, regardless of source key location."""
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         mock_entry = MockConfigEntry(
             domain="abode_security",
@@ -2137,7 +2137,7 @@ class TestWebSocketCamerasAPI:
 
     def _make_abode_entry(self, hass):
         """Create and register a MockConfigEntry for abode_security."""
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         entry = MockConfigEntry(domain="abode_security", data={})
         entry.add_to_hass(hass)
@@ -2226,7 +2226,7 @@ class TestWebSocketCamerasAPI:
     ) -> None:
         """Camera on a device with no Abode entities is still returned (source-agnostic)."""
         from homeassistant.helpers import device_registry as dr
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         other_entry = MockConfigEntry(domain="generic", data={})
         other_entry.add_to_hass(hass)
@@ -2285,7 +2285,7 @@ class TestWebSocketCamerasAPI:
         self, hass, hass_ws_client
     ) -> None:
         """Third-party camera on a device with an Abode sensor is returned."""
-        from pytest_homeassistant_custom_component.common import MockConfigEntry
+        from pytest_homeassistant.common import MockConfigEntry
 
         abode_entry = self._make_abode_entry(hass)
         device = self._make_device(hass, abode_entry, "mixed-device")
