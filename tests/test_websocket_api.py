@@ -1,7 +1,10 @@
 """Tests for the WebSocket API module."""
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abode_security.action_manager import (
     MAX_NAME_LENGTH,
@@ -2440,3 +2443,209 @@ class TestWebSocketCamerasAPI:
 
         assert not response["success"]
         assert response["error"]["code"] == "unauthorized"
+
+
+# --- Multi-account scoping ---
+
+# Every command that takes `entry_id`, with the smallest valid payload.
+_SCOPED_COMMANDS = [
+    ("abode_security/modes/list", {}),
+    ("abode_security/modes/set", {"mode_id": "home"}),
+    ("abode_security/schedules/list", {}),
+    ("abode_security/schedules/get", {"schedule_id": "x"}),
+    (
+        "abode_security/schedules/create",
+        {"weekdays": ["mon"], "arm_time": "22:00", "disarm_time": "06:00"},
+    ),
+    ("abode_security/schedules/update", {"schedule_id": "x", "enabled": False}),
+    ("abode_security/schedules/delete", {"schedule_id": "x"}),
+]
+
+
+def _account(
+    hass,
+    title: str,
+    username: str,
+    state: ConfigEntryState = ConfigEntryState.LOADED,
+) -> MockConfigEntry:
+    return install_loaded_entry(
+        hass,
+        state=state,
+        title=title,
+        data={CONF_USERNAME: username, CONF_PASSWORD: "secret"},
+    )
+
+
+async def _send(hass_ws_client, hass, msg_type: str, payload: dict) -> dict:
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": msg_type, **payload})
+    return await client.receive_json()
+
+
+@pytest.mark.usefixtures("mock_abode")
+class TestAccountsList:
+    @pytest.fixture(autouse=True)
+    def _register(self, hass) -> None:
+        async_register_websocket_commands(hass)
+
+    async def test_lists_every_account_sorted_by_title(
+        self, hass, hass_ws_client
+    ) -> None:
+        """Sorted ignoring case: "alpha cabin" comes before "Zeta house"."""
+        loaded = _account(hass, "Zeta house", "zeta@example.com")
+        retrying = _account(
+            hass, "alpha cabin", "alpha@example.com", ConfigEntryState.SETUP_RETRY
+        )
+        register_abode_panel(hass, loaded)
+        hass.states.async_set("alarm_control_panel.abode_alarm", "disarmed")
+
+        response = await _send(hass_ws_client, hass, "abode_security/accounts/list", {})
+
+        assert response["success"]
+        assert response["result"]["accounts"] == [
+            {
+                "config_entry_id": retrying.entry_id,
+                "title": "alpha cabin",
+                "username": "alpha@example.com",
+                "panel_entity_id": None,
+                "loaded": False,
+            },
+            {
+                "config_entry_id": loaded.entry_id,
+                "title": "Zeta house",
+                "username": "zeta@example.com",
+                "panel_entity_id": "alarm_control_panel.abode_alarm",
+                "loaded": True,
+            },
+        ]
+
+    async def test_non_admin_gets_no_usernames(
+        self, hass, hass_ws_client, hass_read_only_access_token
+    ) -> None:
+        _account(hass, "A", "a@example.com")
+        _account(hass, "B", "b@example.com", ConfigEntryState.NOT_LOADED)
+
+        client = await hass_ws_client(hass, hass_read_only_access_token)
+        await client.send_json({"id": 1, "type": "abode_security/accounts/list"})
+        response = await client.receive_json()
+
+        assert response["success"]
+        accounts = response["result"]["accounts"]
+        assert [a["title"] for a in accounts] == ["A", "B"]
+        assert all(a["username"] is None for a in accounts)
+
+
+@pytest.mark.usefixtures("mock_abode")
+class TestEntryScopedCommands:
+    @pytest.fixture(autouse=True)
+    def _register(self, hass) -> None:
+        async_register_websocket_commands(hass)
+
+    @pytest.mark.parametrize(("msg_type", "payload"), _SCOPED_COMMANDS)
+    async def test_omitted_entry_id_with_two_loaded_entries_is_entry_required(
+        self, hass, hass_ws_client, msg_type, payload
+    ) -> None:
+        _account(hass, "A", "a@example.com")
+        _account(hass, "B", "b@example.com")
+
+        response = await _send(hass_ws_client, hass, msg_type, payload)
+
+        assert not response["success"]
+        assert response["error"]["code"] == "entry_required"
+
+    @pytest.mark.parametrize(("msg_type", "payload"), _SCOPED_COMMANDS)
+    async def test_entry_id_of_another_integration_is_not_found(
+        self, hass, hass_ws_client, msg_type, payload
+    ) -> None:
+        _account(hass, "A", "a@example.com")
+        other = MockConfigEntry(domain="other_domain", state=ConfigEntryState.LOADED)
+        other.add_to_hass(hass)
+
+        response = await _send(
+            hass_ws_client, hass, msg_type, {**payload, "entry_id": other.entry_id}
+        )
+
+        assert not response["success"]
+        assert response["error"]["code"] == "not_found"
+
+    @pytest.mark.parametrize(("msg_type", "payload"), _SCOPED_COMMANDS)
+    async def test_entry_id_of_unloaded_account_is_not_found(
+        self, hass, hass_ws_client, msg_type, payload
+    ) -> None:
+        _account(hass, "A", "a@example.com")
+        retrying = _account(hass, "B", "b@example.com", ConfigEntryState.SETUP_RETRY)
+
+        response = await _send(
+            hass_ws_client, hass, msg_type, {**payload, "entry_id": retrying.entry_id}
+        )
+
+        assert not response["success"]
+        assert response["error"]["code"] == "not_found"
+
+    @pytest.mark.parametrize(("msg_type", "payload"), _SCOPED_COMMANDS)
+    async def test_omitted_entry_id_with_no_loaded_entry(
+        self, hass, hass_ws_client, msg_type, payload
+    ) -> None:
+        """not_ready, except modes/list, which answers with no panel."""
+        _account(hass, "A", "a@example.com", ConfigEntryState.SETUP_RETRY)
+
+        response = await _send(hass_ws_client, hass, msg_type, payload)
+
+        if msg_type == "abode_security/modes/list":
+            assert response["success"]
+            assert response["result"]["panel_entity_id"] is None
+        else:
+            assert not response["success"]
+            assert response["error"]["code"] == "not_ready"
+
+    async def test_modes_list_reads_the_addressed_accounts_panel(
+        self, hass, hass_ws_client
+    ) -> None:
+        a = _account(hass, "A", "a@example.com")
+        b = _account(hass, "B", "b@example.com")
+        register_abode_panel(hass, a, "alarm_control_panel.abode_alarm")
+        register_abode_panel(hass, b, "alarm_control_panel.abode_alarm_b")
+        hass.states.async_set("alarm_control_panel.abode_alarm", "disarmed")
+        hass.states.async_set("alarm_control_panel.abode_alarm_b", "armed_away")
+
+        response = await _send(
+            hass_ws_client,
+            hass,
+            "abode_security/modes/list",
+            {"entry_id": b.entry_id},
+        )
+
+        assert response["success"]
+        result = response["result"]
+        assert result["panel_entity_id"] == "alarm_control_panel.abode_alarm_b"
+        assert [m["id"] for m in result["modes"] if m["active"]] == ["away"]
+
+    async def test_modes_set_uses_the_addressed_accounts_mode_changer(
+        self, hass, hass_ws_client
+    ) -> None:
+        a = _account(hass, "A", "a@example.com")
+        b = _account(hass, "B", "b@example.com")
+        for entry, object_id in ((a, "abode_alarm"), (b, "abode_alarm_b")):
+            register_abode_panel(hass, entry, f"alarm_control_panel.{object_id}")
+            hass.states.async_set(f"alarm_control_panel.{object_id}", "disarmed")
+            entry.runtime_data.mode_changer = HAModeChanger(hass, entry.entry_id)
+        calls = []
+
+        async def mock_service(call):
+            calls.append(call)
+
+        hass.services.async_register(
+            "alarm_control_panel", "alarm_arm_home", mock_service
+        )
+
+        response = await _send(
+            hass_ws_client,
+            hass,
+            "abode_security/modes/set",
+            {"mode_id": "home", "entry_id": b.entry_id},
+        )
+
+        assert response["success"]
+        assert [c.data["entity_id"] for c in calls] == [
+            "alarm_control_panel.abode_alarm_b"
+        ]

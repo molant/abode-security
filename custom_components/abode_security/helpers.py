@@ -18,11 +18,10 @@ from .const import (
     DEFAULT_POLLING_INTERVAL,
     DEFAULT_RETRY_COUNT,
     DOMAIN,
-    LOGGER,
 )
 
 if TYPE_CHECKING:
-    from .models import AbodeSystem
+    from homeassistant.components.websocket_api.connection import ActiveConnection
 
 
 def entry_option(entry: ConfigEntry, key: str, default: Any) -> Any:
@@ -67,21 +66,6 @@ def setup_options(options: Mapping[str, Any], data: Mapping[str, Any]) -> SetupO
     )
 
 
-def sole_loaded_system(hass: HomeAssistant) -> AbodeSystem | None:
-    """Return the runtime of the only loaded Abode entry, or None.
-
-    None with zero loaded entries, and with more than one: callers that need a
-    specific account must say which (an ``entry_id`` parameter, Phase 3).
-    """
-    entries = hass.config_entries.async_loaded_entries(DOMAIN)
-    if len(entries) == 1:
-        system: AbodeSystem = entries[0].runtime_data
-        return system
-    if entries:
-        LOGGER.debug("%d Abode entries loaded; no single account", len(entries))
-    return None
-
-
 def loaded_abode_entries(hass: HomeAssistant) -> list[ConfigEntry]:
     """Return every abode_security entry whose state is LOADED."""
     entries: list[ConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)
@@ -104,6 +88,36 @@ def resolve_entry(hass: HomeAssistant, entry_id: str | None) -> ConfigEntry | No
     return entry if entry.state is ConfigEntryState.LOADED else None
 
 
+# WebSocket request field naming the account a command addresses.
+ENTRY_ID = "entry_id"
+
+
+def resolve_ws_entry(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> ConfigEntry | None:
+    """Return the account a WebSocket command addresses, else send the error.
+
+    Errors: ``not_found`` for an id that is not a loaded abode_security entry,
+    ``entry_required`` for no id while several entries are loaded, and
+    ``not_ready`` for no id while none is.
+    """
+    entry_id = msg.get(ENTRY_ID)
+    entry = resolve_entry(hass, entry_id)
+    if entry is not None:
+        return entry
+    if entry_id is not None:
+        connection.send_error(
+            msg["id"], "not_found", f"No loaded Abode account {entry_id}"
+        )
+    elif loaded_abode_entries(hass):
+        connection.send_error(
+            msg["id"], "entry_required", "Several Abode accounts; pass entry_id"
+        )
+    else:
+        connection.send_error(msg["id"], "not_ready", "No Abode account loaded")
+    return None
+
+
 def find_abode_alarm_panel(
     hass: HomeAssistant, entry_id: str | None = None
 ) -> State | None:
@@ -124,8 +138,7 @@ def find_abode_alarm_panel(
       2. Test scenarios that set states directly via `hass.states.async_set`
          without going through the entity registry.
 
-    Callers still without an id: `websocket_api` `modes/list` and
-    `action_trigger`; #325 scopes both.
+    Only `action_trigger` still calls it without an id; #325 scopes it too.
     """
     registry = er.async_get(hass)
     if entry_id is not None:
