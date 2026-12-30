@@ -1,0 +1,4 @@
+#!/bin/bash
+# Reinstall dependencies when a pull (or merge) changed a lockfile.
+# ORIG_HEAD is the pre-merge tip.
+exec "$(git rev-parse --show-toplevel)/scripts/install-deps.sh" ORIG_HEAD HEAD

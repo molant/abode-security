@@ -11,6 +11,8 @@ Design and data flow: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
 ./scripts/check.sh  # lint + typecheck + unit tests (same as pre-commit hook)
 ```
 
+`scripts/install-deps.sh` installs uv and npm dependencies. `wt new` runs it (`.worktree.conf`), and the `post-merge`/`post-rewrite` hooks run it after a pull that changes a lockfile.
+
 - HA: http://localhost:8123 (admin/admin)
 - Mock API docs: http://localhost:8000/docs
 - Mock creds: test@example.com / testpassword

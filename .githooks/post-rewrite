@@ -1,0 +1,5 @@
+#!/bin/bash
+# `git pull --rebase` fires post-rewrite, not post-merge. ORIG_HEAD is the
+# pre-rebase tip. Amends ($1 = amend) can't change what's installed.
+[ "$1" = "rebase" ] || exit 0
+exec "$(git rev-parse --show-toplevel)/scripts/install-deps.sh" ORIG_HEAD HEAD
