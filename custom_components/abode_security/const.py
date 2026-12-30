@@ -64,6 +64,9 @@ REPAIR_ISSUE_SCHEDULE_FIRE_FAILED = "schedule_fire_failed"
 REPAIR_ISSUE_ACTION_ALARM_FAILED = "action_alarm_failed"
 REPAIR_ISSUE_UNTRIGGERABLE_ALARM = "action_untriggerable_alarm"
 
+# Upper bound on an action's targets (account + alarm type pairs).
+MAX_TARGETS = 8
+
 # Abode's POST /integrations/v1/panel/alarm only accepts these three types.
 # CO / SMOKE / SMOKE_CO / BURGLAR are inbound classifications reported by
 # sensors; asking the API to raise one returns 400 errorCode 16013
@@ -75,9 +78,7 @@ TRIGGERABLE_ALARM_TYPES = frozenset({"PANIC", "SILENT_PANIC", "MEDICAL"})
 # with `switch.turn_on`, and Home Assistant silently drops entities outside the
 # service's own domain instead of raising — so the pre-flight guard in
 # `action_trigger.async_arm_alarm` and the service call it protects must always
-# name the same domain. Kept here as one constant so they cannot drift apart,
-# and so `action_manager.async_audit_alarm_targets` flags the same mismatch
-# before an action ever fires.
+# name the same domain. Kept here as one constant so they cannot drift apart.
 ALARM_SWITCH_DOMAIN = "switch"
 
 # Event types for filtering

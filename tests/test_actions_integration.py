@@ -26,7 +26,12 @@ from custom_components.abode_security.websocket_api import (
     async_register_websocket_commands,
 )
 
-from .common import install_shared_runtime
+from .common import (
+    install_shared_runtime,
+    register_abode_panel,
+    register_alarm_switch,
+    target,
+)
 
 # Every key `abode_security.action_triggered` carries. Kept as one set so a
 # payload change has to be made deliberately in both tests below rather than
@@ -59,7 +64,11 @@ EXPECTED_EVENT_KEYS = {
 
 
 def _register_manual_alarm(
-    hass: HomeAssistant, alarm_type: str, object_id: str, name: str
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    alarm_type: str,
+    object_id: str,
+    name: str,
 ) -> str:
     """Register a manual alarm switch the way switch.py does.
 
@@ -73,9 +82,18 @@ def _register_manual_alarm(
         platform=DOMAIN,
         unique_id=f"1-manual-alarm-{alarm_type}",
         suggested_object_id=object_id,
+        config_entry=config_entry,
     )
     hass.states.async_set(entry.entity_id, STATE_OFF, {"friendly_name": name})
     return entry.entity_id
+
+
+@pytest.fixture
+def abode_entry(hass: HomeAssistant) -> MockConfigEntry:
+    """The Abode account the tests' action targets point at."""
+    entry = MockConfigEntry(domain=DOMAIN, title="Abode")
+    entry.add_to_hass(hass)
+    return entry
 
 
 @pytest.fixture
@@ -99,6 +117,7 @@ async def integration_setup(
     hass: HomeAssistant,
     integration_action_manager: ActionManager,
     integration_config_store: ConfigStore,
+    abode_entry: MockConfigEntry,
 ):
     """Set up the full integration environment for testing."""
     # Register WebSocket commands
@@ -120,6 +139,7 @@ async def integration_setup(
         "action_manager": integration_action_manager,
         "config_store": integration_config_store,
         "coordinator": coordinator,
+        "entry": abode_entry,
     }
 
     # Cleanup
@@ -134,9 +154,11 @@ class TestActionsIntegration:
         self,
         hass: HomeAssistant,
         hass_ws_client,
-        integration_setup,  # noqa: ARG002
+        integration_setup,
     ) -> None:
         """Test complete CRUD flow through WebSocket API."""
+        entry = integration_setup["entry"]
+        register_alarm_switch(hass, entry, "PANIC")
         client = await hass_ws_client(hass)
 
         # 1. List actions (should be empty)
@@ -151,9 +173,8 @@ class TestActionsIntegration:
                 "id": 2,
                 "type": "abode_security/actions/create",
                 "name": "Integration Test Action",
-                "modes": ["home", "away"],
+                "targets": [target(entry.entry_id, "PANIC", ["home", "away"])],
                 "sensor_entity_ids": ["binary_sensor.front_door"],
-                "alarm_entity_ids": ["switch.abode_panic_alarm"],
                 "delay_seconds": 5,
             }
         )
@@ -161,7 +182,7 @@ class TestActionsIntegration:
         assert response["success"]
         action = response["result"]
         assert action["name"] == "Integration Test Action"
-        assert action["modes"] == ["home", "away"]
+        assert action["targets"] == [target(entry.entry_id, "PANIC", ["home", "away"])]
         assert action["enabled"] is True
         action_id = action["id"]
 
@@ -302,7 +323,7 @@ class TestActionsIntegration:
         self,
         hass: HomeAssistant,
         hass_ws_client,
-        integration_setup,  # noqa: ARG002
+        integration_setup,
     ) -> None:
         """Test that alarms list returns properly formatted response.
 
@@ -313,21 +334,34 @@ class TestActionsIntegration:
         too) stops emptying the list. Naming them `abode_*_alarm` here would
         pass under the old implementation as well and pin nothing.
         """
+        entry = integration_setup["entry"]
         panic = _register_manual_alarm(
-            hass, "panic", "front_hall_panel_panic", "Front Hall Panel Panic"
+            hass, entry, "panic", "front_hall_panel_panic", "Front Hall Panel Panic"
         )
         silent = _register_manual_alarm(
-            hass, "silent_panic", "front_hall_panel_silent", "Front Hall Panel Silent"
+            hass,
+            entry,
+            "silent_panic",
+            "front_hall_panel_silent",
+            "Front Hall Panel Silent",
         )
         medical = _register_manual_alarm(
-            hass, "medical", "front_hall_panel_medical", "Front Hall Panel Medical"
+            hass,
+            entry,
+            "medical",
+            "front_hall_panel_medical",
+            "Front Hall Panel Medical",
         )
         # BURGLAR is one of the four types `switch.py:MANUAL_ALARM_TYPES`
         # really does create a switch for, and one Abode rejects on
         # /panel/alarm with 400 errorCode 16013 — so it must be excluded here
         # rather than offered as an action that silently fails.
         _register_manual_alarm(
-            hass, "burglar", "front_hall_panel_burglar", "Front Hall Panel Burglar"
+            hass,
+            entry,
+            "burglar",
+            "front_hall_panel_burglar",
+            "Front Hall Panel Burglar",
         )
 
         client = await hass_ws_client(hass)
@@ -389,9 +423,11 @@ class TestActionsIntegration:
         self,
         hass: HomeAssistant,
         hass_ws_client,
-        integration_setup,  # noqa: ARG002
+        integration_setup,
     ) -> None:
         """Test that validation errors are returned properly."""
+        entry = integration_setup["entry"]
+        register_alarm_switch(hass, entry, "PANIC")
         client = await hass_ws_client(hass)
 
         # Try to create action with empty name
@@ -400,9 +436,8 @@ class TestActionsIntegration:
                 "id": 1,
                 "type": "abode_security/actions/create",
                 "name": "",
-                "modes": ["home"],
+                "targets": [target(entry.entry_id, "PANIC", ["home"])],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": ["switch.panic_alarm"],
             }
         )
         response = await client.receive_json()
@@ -415,9 +450,8 @@ class TestActionsIntegration:
                 "id": 2,
                 "type": "abode_security/actions/create",
                 "name": "Test",
-                "modes": [],
+                "targets": [target(entry.entry_id, "PANIC", [])],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": ["switch.panic_alarm"],
             }
         )
         response = await client.receive_json()
@@ -427,16 +461,23 @@ class TestActionsIntegration:
         self,
         hass: HomeAssistant,
         hass_ws_client,
-        integration_setup,  # noqa: ARG002
+        integration_setup,
     ) -> None:
         """The picker can't offer BURGLAR, but a raw WS call could still ask.
 
         The frontend filter, the `ServiceValidationError` at arm time, and the
         audit repair issue all leave the record creatable. This is the check
         that makes it unreachable through the supported API (#193).
+
+        The switch exists, so only the alarm type itself can be what's refused.
         """
-        burglar = _register_manual_alarm(
-            hass, "burglar", "front_hall_panel_burglar", "Front Hall Panel Burglar"
+        entry = integration_setup["entry"]
+        _register_manual_alarm(
+            hass,
+            entry,
+            "burglar",
+            "front_hall_panel_burglar",
+            "Front Hall Panel Burglar",
         )
         client = await hass_ws_client(hass)
 
@@ -445,15 +486,16 @@ class TestActionsIntegration:
                 "id": 1,
                 "type": "abode_security/actions/create",
                 "name": "Call the police",
-                "modes": ["away"],
+                "targets": [target(entry.entry_id, "BURGLAR", ["away"])],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": [burglar],
             }
         )
         response = await client.receive_json()
 
         assert not response["success"]
-        assert response["error"]["code"] == "validation_error"
+        # The targets schema only admits triggerable types, so the refusal
+        # comes from voluptuous rather than ActionManager.
+        assert response["error"]["code"] == "invalid_format"
         assert "BURGLAR" in response["error"]["message"]
 
         # And nothing was stored.
@@ -466,9 +508,11 @@ class TestActionsIntegration:
         self,
         hass: HomeAssistant,
         hass_ws_client,
-        integration_setup,  # noqa: ARG002
+        integration_setup,
     ) -> None:
         """Test that mode action counts update when actions are added/removed."""
+        entry = integration_setup["entry"]
+        register_alarm_switch(hass, entry, "PANIC")
         client = await hass_ws_client(hass)
 
         # Get initial mode counts
@@ -484,9 +528,8 @@ class TestActionsIntegration:
                 "id": 2,
                 "type": "abode_security/actions/create",
                 "name": "Count Test Action",
-                "modes": ["home"],
+                "targets": [target(entry.entry_id, "PANIC", ["home"])],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": ["switch.panic_alarm"],
             }
         )
         response = await client.receive_json()
@@ -528,8 +571,10 @@ class TestActionTriggerIntegration:
     ) -> None:
         """Test that coordinator triggers actions when sensors change state."""
         action_manager = integration_setup["action_manager"]
+        entry = integration_setup["entry"]
 
         # Set up test entities
+        register_abode_panel(hass, entry)
         hass.states.async_set(
             "alarm_control_panel.abode_alarm",
             "armed_home",  # This maps to 'home' mode
@@ -538,6 +583,7 @@ class TestActionTriggerIntegration:
             "binary_sensor.test_sensor",
             STATE_OFF,
         )
+        register_alarm_switch(hass, entry, "PANIC", "switch.abode_panic_alarm")
         hass.states.async_set(
             "switch.abode_panic_alarm",
             STATE_OFF,
@@ -546,9 +592,8 @@ class TestActionTriggerIntegration:
         # Create an action that should trigger
         action = await action_manager.async_create(
             name="Trigger Test",
-            modes=["home"],
+            targets=[target(entry.entry_id, "PANIC", ["home"])],
             sensor_entity_ids=["binary_sensor.test_sensor"],
-            alarm_entity_ids=["switch.abode_panic_alarm"],
             delay_seconds=0,
         )
 
@@ -575,8 +620,10 @@ class TestActionTriggerIntegration:
     ) -> None:
         """Test that coordinator only triggers for matching modes."""
         action_manager = integration_setup["action_manager"]
+        entry = integration_setup["entry"]
 
         # Set up test entities - alarm is in 'away' mode
+        register_abode_panel(hass, entry)
         hass.states.async_set(
             "alarm_control_panel.abode_alarm",
             "armed_away",  # This maps to 'away' mode
@@ -585,13 +632,14 @@ class TestActionTriggerIntegration:
             "binary_sensor.mode_test_sensor",
             STATE_OFF,
         )
+        register_alarm_switch(hass, entry, "PANIC")
 
         # Create an action only for 'home' mode
         action = await action_manager.async_create(
             name="Mode Filter Test",
-            modes=["home"],  # Only triggers in home mode
+            # Only triggers in home mode
+            targets=[target(entry.entry_id, "PANIC", ["home"])],
             sensor_entity_ids=["binary_sensor.mode_test_sensor"],
-            alarm_entity_ids=["switch.abode_panic_alarm"],
         )
 
         # Trigger the sensor
@@ -611,8 +659,10 @@ class TestActionTriggerIntegration:
     ) -> None:
         """Test that disabled actions are not triggered."""
         action_manager = integration_setup["action_manager"]
+        entry = integration_setup["entry"]
 
         # Set up test entities
+        register_abode_panel(hass, entry)
         hass.states.async_set(
             "alarm_control_panel.abode_alarm",
             "armed_home",
@@ -621,13 +671,13 @@ class TestActionTriggerIntegration:
             "binary_sensor.enabled_test_sensor",
             STATE_OFF,
         )
+        register_alarm_switch(hass, entry, "PANIC")
 
         # Create a disabled action
         action = await action_manager.async_create(
             name="Disabled Action Test",
-            modes=["home"],
+            targets=[target(entry.entry_id, "PANIC", ["home"])],
             sensor_entity_ids=["binary_sensor.enabled_test_sensor"],
-            alarm_entity_ids=["switch.abode_panic_alarm"],
             enabled=False,
         )
 
@@ -655,8 +705,10 @@ class TestActionTriggerIntegration:
             events_fired.append(event)
 
         hass.bus.async_listen("abode_security.action_triggered", event_listener)
+        entry = integration_setup["entry"]
 
         # Set up test entities
+        register_abode_panel(hass, entry)
         hass.states.async_set(
             "alarm_control_panel.abode_alarm",
             "armed_home",
@@ -665,13 +717,13 @@ class TestActionTriggerIntegration:
             "binary_sensor.event_test_sensor",
             STATE_OFF,
         )
+        register_alarm_switch(hass, entry, "PANIC")
 
         # Create an action
         action = await action_manager.async_create(
             name="Event Test Action",
-            modes=["home"],
+            targets=[target(entry.entry_id, "PANIC", ["home"])],
             sensor_entity_ids=["binary_sensor.event_test_sensor"],
-            alarm_entity_ids=["switch.abode_panic_alarm"],
             delay_seconds=0,
         )
 
@@ -695,8 +747,10 @@ class TestActionTriggerIntegration:
     ) -> None:
         """Test that multiple actions can trigger from the same sensor."""
         action_manager = integration_setup["action_manager"]
+        entry = integration_setup["entry"]
 
         # Set up test entities
+        register_abode_panel(hass, entry)
         hass.states.async_set(
             "alarm_control_panel.abode_alarm",
             "armed_home",
@@ -705,19 +759,19 @@ class TestActionTriggerIntegration:
             "binary_sensor.multi_test_sensor",
             STATE_OFF,
         )
+        register_alarm_switch(hass, entry, "PANIC")
+        register_alarm_switch(hass, entry, "MEDICAL")
 
         # Create two actions for the same sensor
         action1 = await action_manager.async_create(
             name="Multi Test 1",
-            modes=["home"],
+            targets=[target(entry.entry_id, "PANIC", ["home"])],
             sensor_entity_ids=["binary_sensor.multi_test_sensor"],
-            alarm_entity_ids=["switch.abode_panic_alarm"],
         )
         action2 = await action_manager.async_create(
             name="Multi Test 2",
-            modes=["home"],
+            targets=[target(entry.entry_id, "MEDICAL", ["home"])],
             sensor_entity_ids=["binary_sensor.multi_test_sensor"],
-            alarm_entity_ids=["switch.abode_fire_alarm"],
         )
 
         # Trigger the sensor
@@ -746,19 +800,24 @@ class TestActionTriggerIntegration:
 
         hass.bus.async_listen("abode_security.action_triggered", event_listener)
 
+        entry = integration_setup["entry"]
+
         # Set up sensor state with known friendly_name and device_class
+        register_abode_panel(hass, entry)
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
         hass.states.async_set(
             "binary_sensor.enriched_sensor",
             STATE_OFF,
             {"friendly_name": "Enriched Door", "device_class": "door"},
         )
+        # Registered, so the target passes create-time validation, but never
+        # given a state: the switch entity was never added to hass.
+        register_alarm_switch(hass, entry, "PANIC", "switch.abode_panic_alarm")
 
         action = await action_manager.async_create(
             name="Enriched Payload Test",
-            modes=["home"],
+            targets=[target(entry.entry_id, "PANIC", ["home"])],
             sensor_entity_ids=["binary_sensor.enriched_sensor"],
-            alarm_entity_ids=["switch.abode_panic_alarm"],
             delay_seconds=0,
         )
 
@@ -786,9 +845,9 @@ class TestActionTriggerIntegration:
         assert isinstance(event_data["alarms_failed"], list)
         assert isinstance(event_data["timestamp"], str)
 
-        # 3 outcome keys. The action points at an alarm switch that was never
-        # registered, so nothing was armed — the payload has to say so rather
-        # than look like a successful trigger.
+        # 3 outcome keys. The action's alarm switch has no state, so nothing
+        # was armed — the payload has to say so rather than look like a
+        # successful trigger.
         assert event_data["alarms_triggered"] == []
         assert event_data["alarms_failed"] == ["switch.abode_panic_alarm"]
         assert event_data["alarm_outcome"] == "failed"
@@ -858,14 +917,16 @@ class TestActionTriggerIntegration:
                 return str(tmp_path)
             return orig_config_path(arg)
 
+        abode_entry = integration_setup["entry"]
+        register_alarm_switch(hass, abode_entry, "PANIC")
         action = await action_manager.async_create(
             name="Snapshot Integ Test",
-            modes=["home"],
+            targets=[target(abode_entry.entry_id, "PANIC", ["home"])],
             sensor_entity_ids=[sensor_entity_id],
-            alarm_entity_ids=["switch.abode_panic_alarm"],
             delay_seconds=0,
         )
 
+        register_abode_panel(hass, abode_entry)
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
         hass.states.async_set(sensor_entity_id, STATE_OFF)
         await hass.async_block_till_done()

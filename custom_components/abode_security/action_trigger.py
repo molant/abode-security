@@ -27,7 +27,7 @@ from homeassistant.helpers.event import async_call_later
 
 from . import action_repair, snapshot
 from .const import ALARM_SWITCH_DOMAIN
-from .helpers import find_abode_alarm_panel
+from .helpers import alarm_switch_entity_id, find_abode_alarm_panel
 
 if TYPE_CHECKING:
     from .action_manager import AbodeAction, ActionManager
@@ -217,12 +217,10 @@ class ActionTriggerCoordinator:
             )
             return
 
-        # Get actions for current mode (only enabled actions)
-        actions = await self._action_manager.async_get_by_mode(current_mode)
+        actions = await self._action_manager.async_get_for_sensor(context.entity_id)
 
         for action in actions:
-            # Check if this sensor is in the action's sensor list
-            if context.entity_id not in action.sensor_entity_ids:
+            if not any(current_mode in target.modes for target in action.targets):
                 continue
 
             # Check debounce
@@ -331,7 +329,7 @@ class ActionTriggerCoordinator:
                 action.name,
             )
             return
-        if current_mode_now not in current_action.modes:
+        if not any(current_mode_now in t.modes for t in current_action.targets):
             _LOGGER.info(
                 "Alarm mode changed (%s -> %s) during delay; skipping action '%s'",
                 current_mode,
@@ -341,7 +339,7 @@ class ActionTriggerCoordinator:
             return
 
         # Pass the freshly fetched current_action so any edits made during the
-        # delay window (e.g. updated alarm_entity_ids) take effect — the
+        # delay window (e.g. updated targets) take effect — the
         # captured `action` reference may now be stale.
         await self._execute_action(current_action, context, current_mode_now)
 
@@ -359,7 +357,16 @@ class ActionTriggerCoordinator:
         alarms_failed: list[str] = []
         alarm_failures: dict[str, str] = {}
 
-        for alarm_entity_id in action.alarm_entity_ids:
+        for target in action.targets:
+            if target.alarm_type is None or current_mode not in target.modes:
+                continue
+            alarm_entity_id = alarm_switch_entity_id(
+                self._hass, target.config_entry_id, target.alarm_type
+            )
+            if alarm_entity_id is None:
+                alarms_failed.append(target.label)
+                alarm_failures[target.label] = "switch_not_found"
+                continue
             failure = await self.async_arm_alarm(alarm_entity_id, action.name)
             if failure is None:
                 alarms_triggered.append(alarm_entity_id)
@@ -418,12 +425,9 @@ class ActionTriggerCoordinator:
         entity_candidates if e.available]`). Each case used to be recorded as a
         successful arm. All three are checked up front here.
         """
-        # `cv.entity_id` on the create/update schemas validates the *format*
-        # only, so a stored action can name `light.porch` and reach this point.
-        # `switch.turn_on` would then match no switch entity and return without
-        # raising — the same silent no-op as a missing entity. Checked here
-        # rather than in the schema so actions already in the store are covered
-        # too, not just new WebSocket input.
+        # Defensive: callers pass switches from `alarm_switch_entity_id`, but
+        # `switch.turn_on` on any other domain would return without raising —
+        # the same silent no-op as a missing entity.
         if alarm_entity_id.split(".")[0] != ALARM_SWITCH_DOMAIN:
             _LOGGER.error(
                 "Alarm entity %s for action '%s' is not in the switch domain — "

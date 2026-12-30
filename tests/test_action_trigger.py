@@ -15,9 +15,15 @@ from pytest_homeassistant.common import MockConfigEntry
 from custom_components.abode_security.action_manager import ActionManager
 from custom_components.abode_security.action_trigger import ActionTriggerCoordinator
 from custom_components.abode_security.config_store import ConfigStore
+from custom_components.abode_security.const import DOMAIN
 from custom_components.abode_security.shared_runtime import DATA_SHARED
 
-from .common import install_shared_runtime
+from .common import (
+    install_shared_runtime,
+    register_abode_panel,
+    register_alarm_switch,
+    target,
+)
 
 
 async def async_fire_time_changed_and_wait(
@@ -40,8 +46,18 @@ def seed_alarm_switches(hass):
     missing entity, so without this pre-check a stale entity_id was recorded
     as a successful arm. In a real install the switch always exists, so the
     tests have to model that rather than firing at a phantom entity.
+
+    Targets resolve their switch and panel through the entity registry by
+    config entry, so both are registered under ``entry-a``.
     """
-    for entity_id in ("switch.panic_alarm", "switch.medical_alarm"):
+    entry = MockConfigEntry(domain=DOMAIN, entry_id="entry-a")
+    entry.add_to_hass(hass)
+    register_abode_panel(hass, entry)
+    for alarm_type, entity_id in (
+        ("PANIC", "switch.panic_alarm"),
+        ("MEDICAL", "switch.medical_alarm"),
+    ):
+        register_alarm_switch(hass, entry, alarm_type, entity_id=entity_id)
         hass.states.async_set(entity_id, "off")
 
 
@@ -150,9 +166,8 @@ class TestStateChangeHandling:
 
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["switch.test"],  # Not a binary_sensor
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -173,9 +188,8 @@ class TestStateChangeHandling:
 
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -208,9 +222,8 @@ class TestStateChangeHandling:
 
         action = await manager.async_create(
             name="Door Alert",
-            modes=["away"],
+            targets=[target("entry-a", "PANIC", modes=["away"])],
             sensor_entity_ids=["binary_sensor.front_door"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_away")
@@ -241,9 +254,8 @@ class TestStateChangeHandling:
 
         action = await manager.async_create(
             name="Away Only",
-            modes=["away"],
+            targets=[target("entry-a", "PANIC", modes=["away"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         # Set to HOME mode, not away
@@ -275,9 +287,8 @@ class TestStateChangeHandling:
 
         action = await manager.async_create(
             name="Motion Only",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -310,9 +321,8 @@ class TestStateChangeHandling:
 
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -451,9 +461,8 @@ class TestActionExecution:
 
         await manager.async_create(
             name="Test",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -471,7 +480,7 @@ class TestActionExecution:
     async def test_notification_only_action_fires_event_without_alarm(
         self, hass
     ) -> None:
-        """Action with empty alarm_entity_ids fires the event and skips switch.turn_on."""
+        """An event-only target fires the event and skips switch.turn_on."""
         manager = _get_manager(hass)
         coordinator = _coordinator(hass, manager)
         await coordinator.async_start()
@@ -490,9 +499,8 @@ class TestActionExecution:
 
         action = await manager.async_create(
             name="Notify Only",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=[],
+            targets=[target("entry-a", None, modes=["home"])],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -531,9 +539,8 @@ class TestActionExecution:
 
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         events = []
@@ -620,9 +627,8 @@ class TestActionExecution:
 
         await manager.async_create(
             name="Delayed",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
             delay_seconds=5,
         )
 
@@ -685,9 +691,8 @@ class TestActionExecution:
 
         await manager.async_create(
             name="No Area Test",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.bare_sensor"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -721,15 +726,13 @@ class TestActionExecution:
 
         action1 = await manager.async_create(
             name="Action 1",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
         action2 = await manager.async_create(
             name="Action 2",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.medical_alarm"],
+            targets=[target("entry-a", "MEDICAL", modes=["home"])],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -761,9 +764,8 @@ class TestActionExecution:
 
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
         await manager.async_update(action.id, enabled=False)
 
@@ -794,9 +796,8 @@ class TestActionExecution:
 
         await manager.async_create(
             name="Delayed",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
             delay_seconds=5,  # Use larger delay to ensure test timing works
         )
 
@@ -832,9 +833,8 @@ class TestActionExecution:
 
         action = await manager.async_create(
             name="Delayed",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
             delay_seconds=5,
         )
 
@@ -877,9 +877,8 @@ class TestActionExecution:
 
         action = await manager.async_create(
             name="Delayed",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
             delay_seconds=5,
         )
 
@@ -926,9 +925,11 @@ class TestActionExecution:
 
         await manager.async_create(
             name="Test",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm", "switch.medical_alarm"],
+            targets=[
+                target("entry-a", "PANIC", modes=["home"]),
+                target("entry-a", "MEDICAL", modes=["home"]),
+            ],
         )
 
         events = []
@@ -954,6 +955,49 @@ class TestActionExecution:
 
         await coordinator.async_stop()
 
+    async def test_switch_disabled_after_save_fails_as_switch_not_found(
+        self, hass
+    ) -> None:
+        """Create can't catch a switch disabled later; the trigger must say so."""
+        manager = _get_manager(hass)
+        coordinator = _coordinator(hass, manager)
+        await coordinator.async_start()
+        calls = []
+
+        async def mock_service(call):
+            calls.append(call)
+
+        hass.services.async_register("switch", "turn_on", mock_service)
+        action = await manager.async_create(
+            name="Call the police",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
+        )
+        er.async_get(hass).async_update_entity(
+            "switch.panic_alarm", disabled_by=er.RegistryEntryDisabler.USER
+        )
+        events = []
+        hass.bus.async_listen(
+            "abode_security.action_triggered", lambda e: events.append(e)
+        )
+
+        hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
+        hass.states.async_set("binary_sensor.door", "off")
+        await hass.async_block_till_done()
+        hass.states.async_set("binary_sensor.door", "on")
+        await hass.async_block_till_done()
+
+        assert calls == []
+        assert len(events) == 1
+        assert events[0].data["alarms_failed"] == ["entry-a:PANIC"]
+        assert events[0].data["alarm_failures"] == {"entry-a:PANIC": "switch_not_found"}
+        assert events[0].data["alarm_outcome"] == "failed"
+        stored = await manager.async_get(action.id)
+        assert stored is not None
+        assert stored.last_outcome == "failed"
+
+        await coordinator.async_stop()
+
     async def test_coordinator_cancel_pending_for_action(self, hass) -> None:
         """Test cancel_pending_for_action method."""
         manager = _get_manager(hass)
@@ -969,9 +1013,8 @@ class TestActionExecution:
 
         action = await manager.async_create(
             name="Delayed",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
             delay_seconds=5,
         )
 
@@ -1016,9 +1059,8 @@ class TestActionExecution:
 
         await manager.async_create(
             name="No Attrs",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.bare"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -1065,9 +1107,8 @@ class TestActionExecution:
 
         await manager.async_create(
             name="Area Entity Test",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=[entity_entry.entity_id],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -1127,9 +1168,8 @@ class TestActionExecution:
 
         await manager.async_create(
             name="Device Fallback Test",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=[entity_entry.entity_id],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -1161,9 +1201,8 @@ class TestActionExecution:
 
         action = await manager.async_create(
             name="Type Guard",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.sensor_types"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         events = []
@@ -1227,9 +1266,8 @@ class TestStateTransitionRegressions:
 
         await manager.async_create(
             name="Door Alert",
-            modes=["away"],
+            targets=[target("entry-a", "PANIC", modes=["away"])],
             sensor_entity_ids=["binary_sensor.front_door"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         # Deliberately skip priming the sensor to "off" — this test simulates
@@ -1261,9 +1299,8 @@ class TestStateTransitionRegressions:
 
         await manager.async_create(
             name="Test",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -1297,9 +1334,8 @@ class TestStateTransitionRegressions:
 
         await manager.async_create(
             name="Delayed",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
             delay_seconds=5,
         )
 
@@ -1345,9 +1381,8 @@ class TestStateTransitionRegressions:
 
         await manager.async_create(
             name="Away Only Delayed",
-            modes=["away"],
+            targets=[target("entry-a", "PANIC", modes=["away"])],
             sensor_entity_ids=["binary_sensor.front_door"],
-            alarm_entity_ids=["switch.panic_alarm"],
             delay_seconds=5,
         )
 
@@ -1418,9 +1453,8 @@ class TestCloseTransitionNeverTriggers:
 
         action = await manager.async_create(
             name="Bedroom Window",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=[self.WINDOW],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -1500,9 +1534,8 @@ class TestCloseTransitionNeverTriggers:
 
         action = await manager.async_create(
             name="Bedroom Window",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=[self.WINDOW],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
         await hass.async_block_till_done()
@@ -1583,9 +1616,8 @@ class TestSnapshotIntegration:
 
         await manager.async_create(
             name="Snap Home",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=[sensor_entity_id],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -1632,9 +1664,8 @@ class TestSnapshotIntegration:
 
         await manager.async_create(
             name="Snap Away",
-            modes=["away"],
+            targets=[target("entry-a", "PANIC", modes=["away"])],
             sensor_entity_ids=[sensor_entity_id],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_away")
@@ -1678,9 +1709,8 @@ class TestSnapshotIntegration:
 
         await manager.async_create(
             name="Snap Standby",
-            modes=["standby"],
+            targets=[target("entry-a", "PANIC", modes=["standby"])],
             sensor_entity_ids=[sensor_entity_id],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "disarmed")
@@ -1725,9 +1755,8 @@ class TestSnapshotIntegration:
         # Sensor not in registry at all (no device, no co-located camera)
         await manager.async_create(
             name="No Camera",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=["binary_sensor.standalone"],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         mock_capture = AsyncMock(return_value=None)
@@ -1775,9 +1804,8 @@ class TestSnapshotIntegration:
 
         await manager.async_create(
             name="Timeout Snap",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=[sensor_entity_id],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -1829,9 +1857,8 @@ class TestSnapshotIntegration:
 
         await manager.async_create(
             name="Slow Snap",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=[sensor_entity_id],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
@@ -1884,9 +1911,8 @@ class TestFireTestNotification:
 
         action = await manager.async_create(
             name="Test Notif",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=[sensor_entity_id],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         # Sensor must have a state so the synthesized context picks up
@@ -1941,9 +1967,8 @@ class TestFireTestNotification:
 
         action = await manager.async_create(
             name="Standby Test",
-            modes=["standby"],
+            targets=[target("entry-a", "PANIC", modes=["standby"])],
             sensor_entity_ids=[sensor_entity_id],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         hass.states.async_set(sensor_entity_id, "off")
@@ -1998,9 +2023,8 @@ class TestFireTestNotification:
 
         action = await manager.async_create(
             name="Bad Mode",
-            modes=["home"],
+            targets=[target("entry-a", "PANIC", modes=["home"])],
             sensor_entity_ids=[sensor_entity_id],
-            alarm_entity_ids=["switch.panic_alarm"],
         )
 
         events = []
