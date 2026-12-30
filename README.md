@@ -39,6 +39,10 @@ The built-in Abode integration can only react to Abode's own sensors. This one l
 
 Define **modes** (Home / Standby / Away), attach **actions** that watch any HA sensors and optionally arm the panel, and set **schedules** for automatic arming — all from the integration's panel at `/abode_security`.
 
+## Multiple Abode accounts
+
+Each Abode account (one base unit) is its own entry: add every account through **Add Integration → Abode Security**. One action can raise alarms on several panels, each gated by its own panel's mode. Services that act on an account take a `config_entry_id` ([Choosing the account](docs/configuration.md#choosing-the-account)). See [Configuration → Multiple accounts](docs/configuration.md#multiple-accounts).
+
 ## Documentation
 
 - [Configuration & actions](docs/configuration.md) — setup options and the full service/action reference
