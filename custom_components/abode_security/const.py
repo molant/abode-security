@@ -7,6 +7,11 @@ LOGGER = logging.getLogger(__package__)
 DOMAIN = "abode_security"
 ATTRIBUTION = "Data provided by goabode.com"
 
+# Top-level hass.data keys, separate from the shared runtime's key, so dropping
+# the shared runtime cannot reset them.
+DATA_FRONTEND_REGISTERED = f"{DOMAIN}_frontend_registered"
+DATA_FRONTEND_LOCK = f"{DOMAIN}_frontend_lock"
+
 # Configuration keys
 CONF_POLLING = "polling"
 CONF_POLLING_INTERVAL = "polling_interval"
@@ -57,7 +62,14 @@ REPAIR_ISSUE_SCHEDULE_FIRE_FAILED = "schedule_fire_failed"
 
 # Actions repair issues
 REPAIR_ISSUE_ACTION_ALARM_FAILED = "action_alarm_failed"
+REPAIR_ISSUE_ACTION_NO_TARGETS = "action_no_targets"
 REPAIR_ISSUE_UNTRIGGERABLE_ALARM = "action_untriggerable_alarm"
+REPAIR_ISSUE_MIGRATION_ALARM_UNRESOLVED = "action_migration_alarm_unresolved"
+REPAIR_ISSUE_MIGRATION_RECORDS_DROPPED = "action_migration_records_dropped"
+REPAIR_ISSUE_MIGRATION_TARGETS_TRUNCATED = "action_migration_targets_truncated"
+
+# Upper bound on an action's targets (account + alarm type pairs).
+MAX_TARGETS = 8
 
 # Abode's POST /integrations/v1/panel/alarm only accepts these three types.
 # CO / SMOKE / SMOKE_CO / BURGLAR are inbound classifications reported by
@@ -70,9 +82,7 @@ TRIGGERABLE_ALARM_TYPES = frozenset({"PANIC", "SILENT_PANIC", "MEDICAL"})
 # with `switch.turn_on`, and Home Assistant silently drops entities outside the
 # service's own domain instead of raising — so the pre-flight guard in
 # `action_trigger.async_arm_alarm` and the service call it protects must always
-# name the same domain. Kept here as one constant so they cannot drift apart,
-# and so `action_manager.async_audit_alarm_targets` flags the same mismatch
-# before an action ever fires.
+# name the same domain. Kept here as one constant so they cannot drift apart.
 ALARM_SWITCH_DOMAIN = "switch"
 
 # Event types for filtering

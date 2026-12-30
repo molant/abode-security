@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from datetime import datetime, timedelta
+import hashlib
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
@@ -23,20 +22,28 @@ from homeassistant.const import (
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
-from homeassistant.util import dt as dt_util
 
-from . import snapshot
 from .const import (
     CONF_POLLING,
-    CONF_SNAPSHOT_RETENTION_DAYS,
-    DEFAULT_SNAPSHOT_RETENTION_DAYS,
+    DATA_FRONTEND_LOCK,
+    DATA_FRONTEND_REGISTERED,
     DOMAIN,
     LOGGER,
+    STORAGE_VERSION_SCHEDULES,
 )
-from .helpers import setup_options
+from .helpers import normalize_username, setup_options
+from .registry_migration import async_migrate_registry
 from .services import setup_services
+from .shared_runtime import (
+    DATA_SHARED,
+    SharedRuntime,
+    _async_teardown_step,
+    _teardown_step,
+    async_acquire_shared,
+    async_release_shared,
+)
 
 if TYPE_CHECKING:
     from .models import AbodeSystem
@@ -52,6 +59,8 @@ ATTR_APP_TYPE = "app_type"
 ATTR_EVENT_BY = "event_by"
 
 CONFIG_SCHEMA = cv.removed(DOMAIN, raise_if_present=False)
+
+PANEL_BUNDLE = Path(__file__).parent / "www" / "abode-security-panel.js"
 
 
 async def _enable_abode_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -90,12 +99,105 @@ PLATFORMS = [
 ]
 
 
+async def _async_register_frontend(hass: HomeAssistant) -> None:
+    """Register the sidebar panel and its static route once per process.
+
+    Runs from entry setup rather than async_setup because the manifest declares
+    no dependency on http/frontend. The panel is never removed on unload.
+    """
+    # HA sets up a domain's entries concurrently; the static step awaits, so
+    # without the lock two accounts could both pass its check.
+    async with hass.data.setdefault(DATA_FRONTEND_LOCK, asyncio.Lock()):
+        await _async_register_frontend_steps(hass)
+
+
+async def _async_register_frontend_steps(hass: HomeAssistant) -> None:
+    """Run each registration step that has not succeeded yet."""
+    # Each step is tracked on its own: HA re-adds a static route on every call,
+    # so a retry after a panel failure must not register the route twice.
+    done: set[str] = hass.data.setdefault(DATA_FRONTEND_REGISTERED, set())
+    panel_url = "/abode_security_panel"
+
+    # Note: This may fail in test environments where http/frontend aren't available
+    try:
+        if "static" not in done:
+            from homeassistant.components.http.server import StaticPathConfig
+
+            await hass.http.async_register_static_paths(
+                [
+                    StaticPathConfig(
+                        url_path=panel_url,
+                        path=str(PANEL_BUNDLE.parent),
+                        cache_headers=False,  # Disable caching during development
+                    )
+                ]
+            )
+            done.add("static")
+
+        if "panel" not in done:
+            # Local import: tests patch it at its source module.
+            from homeassistant.components.frontend import (
+                async_register_built_in_panel,
+            )
+
+            # HA serves the bundle without Cache-Control, so browsers may reuse
+            # an old copy after an update unless its URL changes too.
+            bundle = await hass.async_add_executor_job(PANEL_BUNDLE.read_bytes)
+            version = hashlib.sha256(bundle).hexdigest()[:12]
+            async_register_built_in_panel(
+                hass,
+                "custom",
+                sidebar_title="Abode",
+                sidebar_icon="mdi:shield-home",
+                frontend_url_path="abode_security",
+                config={
+                    "_panel_custom": {
+                        "name": "abode-configuration-panel",
+                        "module_url": f"{panel_url}/{PANEL_BUNDLE.name}?v={version}",
+                    }
+                },
+                require_admin=False,
+            )
+            done.add("panel")
+            LOGGER.debug("Registered Abode frontend panel")
+    except Exception as ex:
+        # Panel registration is optional - don't fail setup if it fails
+        LOGGER.warning("Could not register frontend panel: %s", ex)
+
+
 async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
     """Set up the Abode component."""
     from .websocket_api import async_register_websocket_commands
 
     setup_services(hass)
     async_register_websocket_commands(hass)
+    return True
+
+
+def _unclaimed_unique_id(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
+    """Return the normalised username, or None if another entry holds it."""
+    unique_id = normalize_username(entry.data[CONF_USERNAME])
+    if any(
+        other.unique_id == unique_id
+        for other in hass.config_entries.async_entries(DOMAIN)
+        if other.entry_id != entry.entry_id
+    ):
+        LOGGER.warning(
+            "Another Abode entry already uses %s; leaving the unique id of %s as "
+            "it is. Remove one of the two entries for this account",
+            unique_id,
+            entry.title,
+        )
+        return None
+    return unique_id
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Normalise the unique_id; entry.data, which keys the cookie file, keeps it."""
+    if entry.version == 1 and entry.minor_version < 2:
+        if (unique_id := _unclaimed_unique_id(hass, entry)) is not None:
+            hass.config_entries.async_update_entry(entry, unique_id=unique_id)
+        hass.config_entries.async_update_entry(entry, minor_version=2)
     return True
 
 
@@ -123,11 +225,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     options = setup_options(entry.options, entry.data)
     polling = entry.data[CONF_POLLING] or not options.enable_events
 
-    # For previous config entries where unique_id is None
-    if entry.unique_id is None:
-        hass.config_entries.async_update_entry(
-            entry, unique_id=entry.data[CONF_USERNAME]
-        )
+    # async_migrate_entry fills a free id in; what still reaches this clashed,
+    # and the warning repeats each start until one of the entries is removed.
+    if (
+        entry.unique_id is None
+        and (unique_id := _unclaimed_unique_id(hass, entry)) is not None
+    ):
+        hass.config_entries.async_update_entry(entry, unique_id=unique_id)
 
     abode_client = None
     try:
@@ -181,75 +285,66 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         LOGGER.error("Unexpected error during Abode setup: %s", ex, exc_info=True)
         raise
 
-    entry.runtime_data = AbodeSystem(
+    abode_system = AbodeSystem(
         abode_client,
         polling,
         polling_interval=options.polling_interval,
         enable_events=options.enable_events,
         retry_count=options.retry_count,
     )
+    entry.runtime_data = abode_system
 
     # Set the Home Assistant event loop for thread-safe callback execution
     # This allows SocketIO callbacks to properly schedule entity updates
     loop = asyncio.get_event_loop()
     abode_client.events.set_event_loop(loop)
 
-    # Initialize ActionManager and ConfigStore for WebSocket API.
-    # Note: keys below are domain-scoped (not entry-scoped). Safe only because
-    # manifest.json declares "single_config_entry": true — the framework aborts
-    # any second user/discovery flow with single_instance_allowed before this
-    # runs. If that flag is ever removed, these writes must move to entry.
-    # runtime_data (and storage keys in ActionManager / ConfigStore namespaced
-    # per entry) — see issue #5.
-    from .action_manager import ActionManager
-    from .action_trigger import ActionTriggerCoordinator
-    from .config_store import ConfigStore
-    from .scheduling.clock import HAClock
-    from .scheduling.manager import ScheduleManager
-    from .scheduling.mode_changer import HAModeChanger
-    from .scheduling.scheduler import HAScheduleClock
-    from .scheduling.store import SchedulesStore
+    shared = await async_acquire_shared(hass, entry)
+    forwarding_started = False
+    try:
+        if abode_client.get_alarm() is None:
+            # Every per-panel id is keyed by the panel MAC; with no panel
+            # there is nothing safe to register under.
+            raise ConfigEntryNotReady("Abode returned no alarm panel")
+        await _async_build_schedule_stack(hass, entry, abode_system, shared)
+        # Before the platforms: they would register the new ids next to the
+        # old entries instead of taking them over.
+        await async_migrate_registry(
+            hass,
+            entry,
+            abode_system.panel_mac,
+            {a.id for a in await abode_client.get_automations()},
+        )
+        forwarding_started = True
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        await _async_finish_entry_setup(hass, entry, shared)
+    except BaseException:
+        # HA never calls async_unload_entry for an entry whose setup raised, so
+        # without this a retry loop leaks a client session and pins the shared
+        # runtime.  Platforms go first so no entity is left on a dead client.
+        # Dropping runtime_data makes a later async_remove_entry a no-op.
+        if forwarding_started:
+            await _async_teardown_step(
+                "platform unload",
+                hass.config_entries.async_unload_platforms(entry, PLATFORMS),
+            )
+        await _async_teardown_runtime(hass, abode_system, entry.entry_id)
+        del entry.runtime_data
+        raise
+    return True
 
-    hass.data.setdefault(DOMAIN, {})
 
-    action_manager = ActionManager(hass)
-    await action_manager.async_setup()
-    hass.data[DOMAIN]["action_manager"] = action_manager
-
-    clock = HAClock(hass)
-    schedule_clock = HAScheduleClock(hass)
-    mode_changer = HAModeChanger(hass)
-    hass.data[DOMAIN]["clock"] = clock
-    hass.data[DOMAIN]["schedule_clock"] = schedule_clock
-    hass.data[DOMAIN]["mode_changer"] = mode_changer
-
-    schedule_store = SchedulesStore(hass)
-    schedule_manager = ScheduleManager(
-        hass, schedule_store, clock, schedule_clock, mode_changer
-    )
-    await schedule_manager.async_setup()
-    hass.data[DOMAIN]["schedule_manager"] = schedule_manager
-
-    config_store = ConfigStore(hass)
-    await config_store.async_load()
-    hass.data[DOMAIN]["config"] = config_store.get_config()
-    hass.data[DOMAIN]["config_store"] = config_store
-
-    # Initialize ActionTriggerCoordinator
-    coordinator = ActionTriggerCoordinator(hass, action_manager)
-    action_manager.set_trigger_coordinator(coordinator)
-    await coordinator.async_start()
-    hass.data[DOMAIN]["action_trigger"] = coordinator
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
+async def _async_finish_entry_setup(
+    hass: HomeAssistant, entry: ConfigEntry, shared: SharedRuntime
+) -> None:
+    """Audit actions, enable entities, and wire events and the panel."""
     # Flag any stored action wired to an alarm Abode won't let us trigger, so
     # it surfaces as a repair issue now rather than as a silent failure during
     # the incident the action was meant to escalate. Must run *after* the
     # platforms are forwarded: the audit resolves alarm switches through the
     # entity registry, and on a first setup (or after a registry purge) it
     # would otherwise find nothing and clear a valid issue.
-    action_manager.async_audit_alarm_targets()
+    shared.action_manager.async_audit_alarm_targets()
 
     # Enable all Abode entities that were created
     await _enable_abode_entities(hass, entry)
@@ -258,106 +353,43 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # setup_abode_events is synchronous - just call it directly
     setup_abode_events(hass, entry)
 
-    # Register frontend panel for configuration
-    # Note: This may fail in test environments where http/frontend aren't available
-    try:
-        from homeassistant.components.http.server import StaticPathConfig
+    await _async_register_frontend(hass)
 
-        panel_url = "/abode_security_panel"
 
-        # Register static path for panel JavaScript
-        await hass.http.async_register_static_paths(
-            [
-                StaticPathConfig(
-                    url_path=panel_url,
-                    path=str(Path(__file__).parent / "www"),
-                    cache_headers=False,  # Disable caching during development
-                )
-            ]
-        )
+async def _async_build_schedule_stack(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    abode_system: AbodeSystem,
+    shared: SharedRuntime,
+) -> None:
+    """Build and start the account's schedule manager and its clocks."""
+    from .scheduling.clock import HAClock
+    from .scheduling.manager import ScheduleManager
+    from .scheduling.mode_changer import HAModeChanger
+    from .scheduling.scheduler import HAScheduleClock
+    from .scheduling.store import SchedulesStore
 
-        # Register the panel in sidebar
-        from homeassistant.components.frontend import async_register_built_in_panel
+    abode_system.clock = HAClock(hass)
+    abode_system.schedule_clock = HAScheduleClock(hass)
+    abode_system.mode_changer = HAModeChanger(hass, entry.entry_id)
 
-        async_register_built_in_panel(
-            hass,
-            "custom",
-            sidebar_title="Abode",
-            sidebar_icon="mdi:shield-home",
-            frontend_url_path="abode_security",
-            config={
-                "_panel_custom": {
-                    "name": "abode-configuration-panel",
-                    "module_url": f"{panel_url}/abode-security-panel.js",
-                }
-            },
-            require_admin=False,
-        )
-        LOGGER.debug("Registered Abode frontend panel")
-    except Exception as ex:
-        # Panel registration is optional - don't fail setup if it fails
-        LOGGER.warning("Could not register frontend panel: %s", ex)
-
-    async def _purge_callback(now: datetime) -> None:
-        retention = int(
-            entry.options.get(
-                CONF_SNAPSHOT_RETENTION_DAYS, DEFAULT_SNAPSHOT_RETENTION_DAYS
-            )
-        )
-        snapshot_dir = Path(hass.config.path("www/abode_security_snapshots"))
-        deleted = await snapshot.async_purge_old(
-            snapshot_dir, retention_days=retention, now=now
-        )
-        if deleted:
-            LOGGER.info("Purged %d snapshot(s) older than %d days", deleted, retention)
-
-    unsub_purge = async_track_time_interval(
-        hass, _purge_callback, timedelta(days=1), cancel_on_shutdown=True
+    schedule_store = SchedulesStore(hass, entry.entry_id, shared.migrations)
+    schedule_manager = ScheduleManager(
+        hass,
+        schedule_store,
+        abode_system.clock,
+        abode_system.schedule_clock,
+        abode_system.mode_changer,
+        entry_id=entry.entry_id,
     )
-    entry.async_on_unload(unsub_purge)
-    # HA runs the async_on_unload callbacks only on a successful unload, and the
-    # remove-after-FAILED_UNLOAD path never reaches them, so keep a handle the
-    # teardown helper can cancel itself.  Cancelling twice is harmless (#206).
-    hass.data[DOMAIN]["unsub_purge"] = unsub_purge
-    # Run once on startup so a long-offline instance doesn't wait 24h for first purge.
-    entry.async_create_background_task(
-        hass, _purge_callback(dt_util.utcnow()), "abode_security_purge_startup"
-    )
-
-    return True
-
-
-def _teardown_step(description: str, step: Callable[[], object]) -> None:
-    """Run one synchronous teardown step, logging instead of raising.
-
-    See :func:`_async_teardown_step` for why nothing here may propagate.
-    """
-    try:
-        step()
-    except Exception:
-        LOGGER.warning("Error during Abode teardown: %s", description, exc_info=True)
-
-
-async def _async_teardown_step(description: str, step: Awaitable[object]) -> None:
-    """Run one awaited teardown step, logging instead of raising.
-
-    No step may skip the ones after it: ``cleanup()`` is what closes the aiohttp
-    session, and the ``hass.data`` pops are the last chance to drop the runtime.
-    On the async_remove_entry path an escaping exception is worse than useless —
-    HA swallows it and deletes the entry anyway, leaving a ghost schedule
-    manager, action coordinator, SocketIO stream and purge timer behind with one
-    ERROR line to show for it and no remaining exit short of a restart (#206).
-    """
-    try:
-        await step
-    except Exception:
-        LOGGER.warning("Error during Abode teardown: %s", description, exc_info=True)
+    abode_system.schedule_manager = schedule_manager
+    await schedule_manager.async_setup()
 
 
 async def _async_teardown_runtime(
-    hass: HomeAssistant, abode_system: AbodeSystem | None
+    hass: HomeAssistant, abode_system: AbodeSystem | None, entry_id: str
 ) -> None:
-    """Close the Abode session and drop every runtime object the entry owns.
+    """Close the Abode session and release the entry's shared-runtime reference.
 
     Idempotent: every step is guarded and ``abode_system`` may be ``None``, so
     running this against an entry that is already torn down is a no-op.  The
@@ -372,10 +404,9 @@ async def _async_teardown_runtime(
     # in-flight arm/disarm would otherwise spend the rest of its retry window
     # issuing panel commands against a logged-out session, and a failure that
     # resolved in that window would still fire schedule_failed and raise the
-    # repair issue (#201).
-    if DOMAIN in hass.data and (
-        schedule_mgr := hass.data[DOMAIN].get("schedule_manager")
-    ):
+    # repair issue (#201).  Cleared first so a second teardown skips it.
+    if abode_system is not None and (schedule_mgr := abode_system.schedule_manager):
+        abode_system.schedule_manager = None
         await _async_teardown_step(
             "schedule manager shutdown", schedule_mgr.async_shutdown()
         )
@@ -392,22 +423,7 @@ async def _async_teardown_runtime(
         if abode_system.logout_listener is not None:
             _teardown_step("logout listener unsubscribe", abode_system.logout_listener)
 
-    # Clean up ActionTriggerCoordinator, ActionManager, ConfigStore, ScheduleManager, clocks, mode_changer
-    if DOMAIN in hass.data:
-        if coordinator := hass.data[DOMAIN].get("action_trigger"):
-            await _async_teardown_step(
-                "action trigger coordinator stop", coordinator.async_stop()
-            )
-        hass.data[DOMAIN].pop("action_trigger", None)
-        hass.data[DOMAIN].pop("action_manager", None)
-        hass.data[DOMAIN].pop("config", None)
-        hass.data[DOMAIN].pop("config_store", None)
-        hass.data[DOMAIN].pop("schedule_manager", None)
-        hass.data[DOMAIN].pop("clock", None)
-        hass.data[DOMAIN].pop("schedule_clock", None)
-        hass.data[DOMAIN].pop("mode_changer", None)
-        if unsub_purge := hass.data[DOMAIN].pop("unsub_purge", None):
-            _teardown_step("purge timer cancel", unsub_purge)
+    await async_release_shared(hass, entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -429,12 +445,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return False
 
     abode_system: AbodeSystem = entry.runtime_data
-    await _async_teardown_runtime(hass, abode_system)
+    await _async_teardown_runtime(hass, abode_system, entry.entry_id)
     return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Tear down anything a failed unload left running.
+    """Tear down a failed unload's leftovers, delete the schedules, drop targets.
 
     FAILED_UNLOAD is not recoverable, so async_unload_entry is never called
     again for the entry and removal is its only exit short of a restart.  The
@@ -444,14 +460,45 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     SocketIO stream running alongside the new ones.
 
     runtime_data is absent when the entry unloaded cleanly before removal (HA
-    deletes it on the success branch), which makes this a no-op; it is present
-    but half-initialised when setup failed past the point that assigns it, and
-    the teardown is safe there too — logout() returns early without a token.
+    deletes it on the success branch) and when setup failed (the failed-setup
+    branch tears down and deletes it), which makes this a no-op.
     """
-    await _async_teardown_runtime(hass, getattr(entry, "runtime_data", None))
+    await _async_teardown_runtime(
+        hass, getattr(entry, "runtime_data", None), entry.entry_id
+    )
     from .cookie_store import CookieStore
 
     await CookieStore(hass, entry.data[CONF_USERNAME]).async_remove()
+    # Only this account's file; the legacy shared file is never touched.
+    from .scheduling.repair import async_clear_corrupt_issue
+    from .scheduling.store import schedules_storage_key
+
+    schedules: Store[Any] = Store(
+        hass, STORAGE_VERSION_SCHEDULES, schedules_storage_key(entry.entry_id)
+    )
+    await _async_teardown_step("schedules store removal", schedules.async_remove())
+    # No later load of this entry's store would ever clear it.
+    async_clear_corrupt_issue(hass, entry.entry_id)
+    await _async_teardown_step(
+        "action targets removal", _async_drop_action_targets(hass, entry.entry_id)
+    )
+
+
+async def _async_drop_action_targets(hass: HomeAssistant, entry_id: str) -> None:
+    """Drop the account's targets, with or without the shared runtime."""
+    if (shared := hass.data.get(DATA_SHARED)) is not None:
+        await shared.action_manager.async_drop_entry_targets(entry_id)
+        return
+    # The last entry: async_release_shared already ran, so edit the store.
+    # Like any save, this drops records the load found corrupt (already
+    # reported by its repair issue).
+    from .action_manager import ActionStore
+    from .action_repair import async_raise_no_targets_issue
+
+    store = ActionStore(hass)
+    await store.async_load()
+    for action in await store.async_drop_entry_targets(entry_id):
+        async_raise_no_targets_issue(hass, action.id, action.name)
 
 
 async def async_setup_hass_events(hass: HomeAssistant, entry: ConfigEntry) -> None:

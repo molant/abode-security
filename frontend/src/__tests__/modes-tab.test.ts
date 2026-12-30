@@ -1,801 +1,221 @@
 /**
- * Tests for the ModesTab component.
- *
- * Note: These tests focus on rendering behavior with pre-loaded data.
- * API integration is tested via E2E and integration tests.
+ * Tests for the Modes tab's grouping: one `abode-account-modes` per account.
+ * Each section's own behaviour lives in account-modes.test.ts.
  */
 
 import { aTimeout, expect, fixture, html } from '@open-wc/testing';
 
 import '../modes-tab.js';
 import type { ModesTab } from '../modes-tab.js';
-import type { HomeAssistant } from '../types.js';
-import { createMockHass, createMockModes, elementUpdated } from './test-helpers.js';
+import type { AccountModes } from '../account-modes.js';
+import type { AbodeAction, Account, HomeAssistant } from '../types.js';
+import {
+  createMockAccounts,
+  createMockAction,
+  createMockHass,
+  createMockModes,
+  elementUpdated,
+} from './test-helpers.js';
+
+type Call = { type: string; [key: string]: unknown };
+
+const garage: Account = {
+  config_entry_id: 'entry-2',
+  title: 'Garage',
+  username: 'garage@example.com',
+  panel_entity_id: 'alarm_control_panel.abode_alarm_2',
+  loaded: true,
+};
+const twoAccounts = [...createMockAccounts(), garage];
+
+function recordingHass(calls: Call[], actions: AbodeAction[] = []): HomeAssistant {
+  return createMockHass({
+    callWS: (async (params: Call) => {
+      calls.push(params);
+      if (params.type === 'abode_security/modes/list') {
+        return {
+          modes: createMockModes(),
+          panel_entity_id:
+            params.entry_id === 'entry-2'
+              ? garage.panel_entity_id
+              : 'alarm_control_panel.abode_alarm',
+        };
+      }
+      if (params.type === 'abode_security/actions/list') return { actions };
+      if (params.type === 'abode_security/schedules/list') return { schedules: [] };
+      if (params.type === 'abode_security/schedules/create') {
+        return {
+          id: 'new-id',
+          name: '',
+          weekdays: ['mon'],
+          arm_time: '22:00',
+          disarm_time: '06:00',
+          enabled: true,
+          created_at: '',
+          last_armed_at: null,
+          last_disarmed_at: null,
+          last_skip_reason: null,
+          last_error: null,
+        };
+      }
+      return { success: true };
+    }) as HomeAssistant['callWS'],
+    states: {
+      'alarm_control_panel.abode_alarm': {
+        entity_id: 'alarm_control_panel.abode_alarm',
+        state: 'armed_home',
+      },
+      'alarm_control_panel.abode_alarm_2': {
+        entity_id: 'alarm_control_panel.abode_alarm_2',
+        state: 'armed_away',
+      },
+    },
+  });
+}
+
+async function renderTab(accounts: Account[], calls: Call[], actions: AbodeAction[] = []) {
+  const el = await fixture<ModesTab>(html`
+    <abode-modes-tab .hass=${recordingHass(calls, actions)} .accounts=${accounts}></abode-modes-tab>
+  `);
+  await aTimeout(10);
+  const sections = Array.from(
+    el.shadowRoot?.querySelectorAll<AccountModes>('abode-account-modes') ?? [],
+  );
+  for (const section of sections) await elementUpdated(section);
+  return { el, sections };
+}
 
 describe('ModesTab', () => {
-  describe('rendering with data', () => {
-    it('renders mode cards when data is provided directly', async () => {
-      const hass = createMockHass();
-
-      // Create element and manually set loaded state
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-
-      // Manually inject loaded state for testing
-      // @ts-expect-error - accessing private property for testing
-      el._modes = createMockModes();
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      // Should show all three modes
-      expect(el.shadowRoot?.textContent).to.include('Standby');
-      expect(el.shadowRoot?.textContent).to.include('Home');
-      expect(el.shadowRoot?.textContent).to.include('Away');
-    });
-
-    it('shows plural "actions" for count > 1', async () => {
-      const hass = createMockHass();
-      const modes = createMockModes();
-      modes[1].action_count = 5; // Home mode
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-
-      // @ts-expect-error - accessing private property for testing
-      el._modes = modes;
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      // Word-boundary anchored — substring match could be satisfied by
-      // unrelated content elsewhere in the tree.
-      expect(el.shadowRoot?.textContent).to.match(/\b5 actions\b/);
-    });
-
-    it('shows singular "action" (no trailing s) for count of 1', async () => {
-      const hass = createMockHass();
-      const modes = createMockModes();
-      modes[0].action_count = 1;
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-
-      // @ts-expect-error - accessing private property for testing
-      el._modes = modes;
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      // The negative-lookahead `(?!s)` is what differentiates this from the
-      // pre-fix substring-only assertion: "1 actions" satisfies `'1 action'`
-      // as a substring, but fails this regex because the next char is `s`.
-      expect(el.shadowRoot?.textContent).to.match(/\b1 action\b(?!s)/);
-    });
-
-    it('shows plural "actions" for count of 0', async () => {
-      // English uses plural for zero ("0 actions"); guards against an
-      // overly-aggressive `=== 1 ? singular : plural` ternary that mistakenly
-      // pluralizes only on count > 1.
-      const hass = createMockHass();
-      const modes = createMockModes();
-      modes[0].action_count = 0;
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-
-      // @ts-expect-error - accessing private property for testing
-      el._modes = modes;
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      expect(el.shadowRoot?.textContent).to.match(/\b0 actions\b/);
-    });
-
-    // #123 — disabled actions were invisible in the mode card: the badge
-    // showed only enabled actions and the action list filtered them out,
-    // so users saw "0 actions" / "No actions configured" while a disabled
-    // action existed for the mode. These tests pin the new behavior.
-    it('badge shows "{n} disabled" when only disabled actions exist for a mode', async () => {
-      const hass = createMockHass();
-      const modes = createMockModes();
-      // Standby: 0 enabled, 1 disabled.
-      modes[0].action_count = 0;
-      modes[0].disabled_action_count = 1;
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      // @ts-expect-error - accessing private property for testing
-      el._modes = modes;
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      const standbyCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (card) => card.textContent?.includes('Standby'),
-      );
-      expect(standbyCard?.textContent).to.match(/\b1 disabled\b/);
-      expect(standbyCard?.textContent).to.not.match(/\b0 actions\b/);
-    });
-
-    it('badge shows "{a} active, {d} disabled" when both kinds exist', async () => {
-      const hass = createMockHass();
-      const modes = createMockModes();
-      // Away: 2 enabled, 3 disabled.
-      modes[2].action_count = 2;
-      modes[2].disabled_action_count = 3;
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      // @ts-expect-error - accessing private property for testing
-      el._modes = modes;
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      const awayCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (card) => card.textContent?.includes('Away'),
-      );
-      expect(awayCard?.textContent).to.match(/\b2 active\b/);
-      expect(awayCard?.textContent).to.match(/\b3 disabled\b/);
-    });
-
-    it('renders disabled actions in the mode card list with a disabled marker', async () => {
-      const hass = createMockHass();
-      const modes = createMockModes();
-      // Away: 0 enabled, 1 disabled.
-      modes[2].action_count = 0;
-      modes[2].disabled_action_count = 1;
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      // @ts-expect-error - accessing private property for testing
-      el._modes = modes;
-      // @ts-expect-error - accessing private property for testing
-      el._actions = [
-        {
-          id: 'a1',
-          name: 'Call the police',
-          modes: ['away'],
-          sensor_entity_ids: [],
-          alarm_entity_ids: [],
-          enabled: false,
-          delay_seconds: 0,
-          last_triggered: null,
-          trigger_count: 0,
-        },
-      ];
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      const awayCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (card) => card.textContent?.includes('Away'),
-      );
-      // The action must appear in the list, not be hidden behind
-      // "No actions configured".
-      expect(awayCard?.textContent).to.include('Call the police');
-      expect(awayCard?.textContent).to.not.include('No actions configured');
-      // The disabled action list item must carry a visible disabled marker
-      // so users can distinguish it from enabled ones.
-      const disabledItem = awayCard?.querySelector('.action-list li.disabled');
-      expect(disabledItem, 'disabled action <li> must carry the .disabled class').to.exist;
-    });
-
-    it('highlights active mode', async () => {
-      const hass = createMockHass();
-      const modes = createMockModes();
-      modes[1].active = true; // Home is active
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-
-      // @ts-expect-error - accessing private property for testing
-      el._modes = modes;
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      const modeCards = el.shadowRoot?.querySelectorAll('.mode-card');
-      expect(modeCards).to.have.length(3);
-
-      // Find the active card
-      const activeCard = Array.from(modeCards || []).find((card) =>
-        card.classList.contains('active'),
-      );
-      expect(activeCard).to.exist;
-      expect(activeCard?.textContent).to.include('Home');
-    });
-
-    it('shows error state', async () => {
-      const hass = createMockHass();
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-
-      // @ts-expect-error - accessing private property for testing
-      el._error = 'Failed to load modes';
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      const errorEl = el.shadowRoot?.querySelector('.error');
-      expect(errorEl).to.exist;
-      expect(errorEl?.textContent).to.include('Failed to load modes');
-    });
+  it('shows a loading message until the accounts arrive', async () => {
+    const el = await fixture<ModesTab>(html`
+      <abode-modes-tab .hass=${createMockHass()}></abode-modes-tab>
+    `);
+    expect(el.shadowRoot?.textContent).to.include('Loading modes');
+    expect(el.shadowRoot?.querySelector('abode-account-modes')).to.not.exist;
   });
 
-  describe('accessibility', () => {
-    it('error has role="alert"', async () => {
-      const hass = createMockHass();
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-
-      // @ts-expect-error - accessing private property for testing
-      el._error = 'Test error';
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      const errorEl = el.shadowRoot?.querySelector('.error');
-      expect(errorEl?.getAttribute('role')).to.equal('alert');
+  it('keeps showing the loading message until actions arrive', async () => {
+    const hass = createMockHass({
+      callWS: (() => new Promise(() => {})) as HomeAssistant['callWS'],
     });
+    const el = await fixture<ModesTab>(html`
+      <abode-modes-tab .hass=${hass} .accounts=${createMockAccounts()}></abode-modes-tab>
+    `);
+    expect(el.shadowRoot?.textContent).to.include('Loading modes');
+    expect(el.shadowRoot?.querySelector('abode-account-modes')).to.not.exist;
   });
 
-  describe('mode switching (#1)', () => {
-    it('clicking a non-active mode card opens a confirm dialog', async () => {
-      const hass = createMockHass();
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
+  it('renders one section per account, each loading its own modes', async () => {
+    const calls: Call[] = [];
+    const { sections } = await renderTab(twoAccounts, calls);
 
-      // createMockModes(): standby (inactive), home (active), away (inactive).
-      // @ts-expect-error - accessing private property for testing
-      el._modes = createMockModes();
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
+    expect(sections).to.have.length(2);
+    const headers = sections.map(
+      (s) => s.shadowRoot?.querySelector('.account-header h2')?.textContent,
+    );
+    expect(headers).to.deep.equal(['Home', 'Garage']);
+    expect(sections[1].shadowRoot?.querySelector('.account-meta')?.textContent).to.equal(
+      'garage@example.com · alarm_control_panel.abode_alarm_2',
+    );
+    expect(sections[1].shadowRoot?.querySelector('.mode-pill')?.textContent).to.equal('Away');
 
-      // Click the switch button on the away (inactive) card.
-      const awayCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (card) => card.textContent?.includes('Away'),
-      ) as HTMLElement;
-      const switchBtn = awayCard.querySelector('.switch-button') as HTMLButtonElement;
-      expect(switchBtn, 'inactive card must render a switch button').to.exist;
-      switchBtn.click();
-      await elementUpdated(el);
-
-      const modal = el.shadowRoot?.querySelector('abode-modal');
-      expect(modal, 'confirm dialog must open').to.exist;
-      expect(modal?.getAttribute('variant')).to.equal('alertdialog');
-      // Body text should reference the target mode by name.
-      expect(el.shadowRoot?.textContent).to.include('Away');
-    });
-
-    it('does not render a switch button on the active mode card', async () => {
-      const hass = createMockHass();
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-
-      // @ts-expect-error - accessing private property for testing
-      el._modes = createMockModes(); // home is active
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      const homeCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (card) => card.classList.contains('active'),
-      ) as HTMLElement;
-      const switchBtn = homeCard.querySelector('.switch-button');
-      expect(switchBtn, 'active card must not render a switch button').to.equal(null);
-    });
-
-    it('confirming the dialog calls setMode WS with the target mode_id', async () => {
-      let setCall: { type: string; mode_id?: string } | null = null;
-      const hass = createMockHass({
-        callWS: ((params: { type: string; mode_id?: string }) => {
-          if (params.type === 'abode_security/modes/set') {
-            setCall = params;
-            return Promise.resolve({ success: true, mode_id: params.mode_id });
-          }
-          if (params.type === 'abode_security/modes/list') {
-            return Promise.resolve({ modes: createMockModes() });
-          }
-          if (params.type === 'abode_security/actions/list') {
-            return Promise.resolve({ actions: [] });
-          }
-          return Promise.resolve({ success: true });
-        }) as HomeAssistant['callWS'],
-      });
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      // @ts-expect-error - accessing private property for testing
-      el._modes = createMockModes();
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      // Open dialog for Away.
-      const awayCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (card) => card.textContent?.includes('Away'),
-      ) as HTMLElement;
-      (awayCard.querySelector('.switch-button') as HTMLButtonElement).click();
-      await elementUpdated(el);
-
-      // Click the dialog's confirm button (slot="footer", class includes 'primary').
-      const confirmBtn = Array.from(
-        el.shadowRoot?.querySelectorAll('button[slot="footer"]') ?? [],
-      ).find((b) => b.classList.contains('primary')) as HTMLButtonElement;
-      expect(confirmBtn, 'confirm button must exist in the dialog').to.exist;
-      confirmBtn.click();
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      expect(setCall, 'setMode WS must be called').to.not.equal(null);
-      expect(setCall!.type).to.equal('abode_security/modes/set');
-      expect(setCall!.mode_id).to.equal('away');
-    });
-
-    it('cancelling the dialog does not call setMode', async () => {
-      let setCalled = false;
-      const hass = createMockHass({
-        callWS: ((params: { type: string }) => {
-          if (params.type === 'abode_security/modes/set') {
-            setCalled = true;
-            return Promise.resolve({ success: true });
-          }
-          // Explicit list/actions mocks — fetchModes/fetchActions extract
-          // `.modes`/`.actions` from the response. Returning the loose
-          // `{ success: true }` would resolve those to `undefined`, which
-          // (post-PR10's `?? []` removal) would crash the next render.
-          if (params.type === 'abode_security/modes/list') {
-            return Promise.resolve({ modes: [] });
-          }
-          if (params.type === 'abode_security/actions/list') {
-            return Promise.resolve({ actions: [] });
-          }
-          return Promise.resolve({ success: true });
-        }) as HomeAssistant['callWS'],
-      });
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      // @ts-expect-error - accessing private property for testing
-      el._modes = createMockModes();
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      const awayCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (card) => card.textContent?.includes('Away'),
-      ) as HTMLElement;
-      (awayCard.querySelector('.switch-button') as HTMLButtonElement).click();
-      await elementUpdated(el);
-
-      // Cancel button.
-      const cancelBtn = Array.from(
-        el.shadowRoot?.querySelectorAll('button[slot="footer"]') ?? [],
-      ).find((b) => b.classList.contains('cancel')) as HTMLButtonElement;
-      cancelBtn.click();
-      await elementUpdated(el);
-
-      expect(setCalled).to.equal(false);
-      expect(el.shadowRoot?.querySelector('abode-modal')).to.equal(null);
-    });
-
-    it('shows "Switching…" on the target card while live state has not caught up (#124)', async () => {
-      // After the WS `modes/set` returns, the alarm_control_panel state in
-      // hass.states still reflects the OLD mode until the Abode SocketIO
-      // event lands (which lags through the 30–60s entry/exit countdown).
-      // The target card must display a pending indicator until live state
-      // catches up so the arming is visible and the rest of the grid is
-      // usable for cancel.
-      const hass = createMockHass({
-        callWS: ((params: { type: string }) => {
-          if (params.type === 'abode_security/modes/set') {
-            return Promise.resolve({ success: true });
-          }
-          if (params.type === 'abode_security/modes/list') {
-            return Promise.resolve({
-              modes: createMockModes(),
-              panel_entity_id: 'alarm_control_panel.abode_alarm',
-            });
-          }
-          if (params.type === 'abode_security/actions/list') {
-            return Promise.resolve({ actions: [] });
-          }
-          return Promise.resolve({ success: true });
-        }) as HomeAssistant['callWS'],
-        states: {
-          'alarm_control_panel.abode_alarm': {
-            entity_id: 'alarm_control_panel.abode_alarm',
-            state: 'disarmed',
-          },
-        },
-      });
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      // Click switch on Away → confirm.
-      const awayCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (card) => card.textContent?.includes('Away'),
-      ) as HTMLElement;
-      (awayCard.querySelector('.switch-button') as HTMLButtonElement).click();
-      await elementUpdated(el);
-      const confirmBtn = Array.from(
-        el.shadowRoot?.querySelectorAll('button[slot="footer"]') ?? [],
-      ).find((b) => b.classList.contains('primary')) as HTMLButtonElement;
-      confirmBtn.click();
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      // Live state is still `disarmed` (Abode SocketIO event hasn't landed).
-      // The Away card must show the pending label.
-      const cards = el.shadowRoot?.querySelectorAll('.mode-card');
-      const awayCardMid = Array.from(cards ?? []).find((c) => c.textContent?.includes('Away'));
-      expect(awayCardMid?.textContent).to.include('Switching');
-    });
-
-    it('shows an error banner when setMode rejects', async () => {
-      const hass = createMockHass({
-        callWS: ((params: { type: string }) => {
-          if (params.type === 'abode_security/modes/set') {
-            return Promise.reject(new Error('panel offline'));
-          }
-          if (params.type === 'abode_security/modes/list') {
-            return Promise.resolve({ modes: createMockModes() });
-          }
-          if (params.type === 'abode_security/actions/list') {
-            return Promise.resolve({ actions: [] });
-          }
-          return Promise.resolve({ success: true });
-        }) as HomeAssistant['callWS'],
-      });
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      // @ts-expect-error - accessing private property for testing
-      el._modes = createMockModes();
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
-
-      const awayCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (card) => card.textContent?.includes('Away'),
-      ) as HTMLElement;
-      (awayCard.querySelector('.switch-button') as HTMLButtonElement).click();
-      await elementUpdated(el);
-      const confirmBtn = Array.from(
-        el.shadowRoot?.querySelectorAll('button[slot="footer"]') ?? [],
-      ).find((b) => b.classList.contains('primary')) as HTMLButtonElement;
-      confirmBtn.click();
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      const banner = el.shadowRoot?.querySelector('.operation-error');
-      expect(banner, 'error banner must render after setMode rejection').to.exist;
-      // We surface a fixed user-facing label rather than err.message — keeps
-      // backend internals out of the UI (mirrors actions-tab convention).
-      expect(banner?.textContent).to.include('Failed to change mode');
-      expect(banner?.getAttribute('role')).to.equal('alert');
-    });
+    const modeLists = calls.filter((c) => c.type === 'abode_security/modes/list');
+    expect(modeLists.map((c) => c.entry_id)).to.have.members(['entry-1', 'entry-2']);
+    expect(calls.filter((c) => c.type === 'abode_security/actions/list')).to.have.length(1);
   });
 
-  describe('live panel state reactivity (#124)', () => {
-    // Background: pre-#124, `mode.active` came from the snapshot returned at
-    // `modes/list` fetch time. The Abode SocketIO update that follows an
-    // arm/disarm (which can lag 30–60s through the entry/exit countdown)
-    // never propagated to the snapshot, so the grid showed the stale mode
-    // and Standby had no Switch button (preventing cancel of an in-progress
-    // arming). The fix: derive `active` from `hass.states[panel].state` at
-    // render time.
+  it("lists in each account's cards only the actions targeting that account", async () => {
+    const actions = [
+      createMockAction({
+        id: 'garage-only',
+        name: 'Garage only',
+        targets: [{ config_entry_id: 'entry-2', alarm_type: 'PANIC', modes: ['away'] }],
+      }),
+      createMockAction({
+        id: 'both',
+        name: 'Both panels',
+        targets: [
+          { config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['away'] },
+          { config_entry_id: 'entry-2', alarm_type: null, modes: ['away'] },
+        ],
+      }),
+    ];
+    const { sections } = await renderTab(twoAccounts, [], actions);
 
-    function makeHass(panelState: string, callWS?: HomeAssistant['callWS']): HomeAssistant {
-      return createMockHass({
-        callWS:
-          callWS ??
-          (((params: { type: string }) => {
-            if (params.type === 'abode_security/modes/set') {
-              return Promise.resolve({ success: true });
-            }
-            if (params.type === 'abode_security/modes/list') {
-              // Return a stale `active` flag — the live derivation must
-              // ignore it in favor of hass.states.
-              const stale = createMockModes(); // home=active by default
-              return Promise.resolve({
-                modes: stale,
-                panel_entity_id: 'alarm_control_panel.abode_alarm',
-              });
-            }
-            if (params.type === 'abode_security/actions/list') {
-              return Promise.resolve({ actions: [] });
-            }
-            return Promise.resolve({ success: true });
-          }) as HomeAssistant['callWS']),
-        states: {
-          'alarm_control_panel.abode_alarm': {
-            entity_id: 'alarm_control_panel.abode_alarm',
-            state: panelState,
-          },
-        },
-      });
-    }
-
-    it('derives active card from hass.states, not the cached snapshot', async () => {
-      // Snapshot says home active; live state says armed_away. Away must
-      // be the active card.
-      const hass = makeHass('armed_away');
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      const activeCard = el.shadowRoot?.querySelector('.mode-card.active');
-      expect(activeCard, 'one card must be active').to.exist;
-      expect(activeCard?.textContent).to.include('Away');
-      expect(activeCard?.textContent).to.not.include('Home');
-    });
-
-    it('updates the active card when hass.states changes (live reactivity)', async () => {
-      const hass = makeHass('disarmed');
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      // Initially: standby is the live active mode.
-      let activeCard = el.shadowRoot?.querySelector('.mode-card.active');
-      expect(activeCard?.textContent).to.include('Standby');
-
-      // HA reassigns `hass` on every state change. Simulate the SocketIO
-      // event that flips the panel to armed_away.
-      el.hass = {
-        ...hass,
-        states: {
-          'alarm_control_panel.abode_alarm': {
-            entity_id: 'alarm_control_panel.abode_alarm',
-            state: 'armed_away',
-          },
-        },
-      };
-      await elementUpdated(el);
-
-      activeCard = el.shadowRoot?.querySelector('.mode-card.active');
-      expect(activeCard?.textContent).to.include('Away');
-    });
-
-    it('Standby card stays clickable while arming is pending (cancel)', async () => {
-      // While the system is mid-arming Away (target=away, live=disarmed),
-      // the Standby card must still expose a Switch button so the user can
-      // cancel by switching back to standby.
-      const hass = makeHass('disarmed');
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      // Initiate switch to Away.
-      const awayCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find((c) =>
-        c.textContent?.includes('Away'),
-      ) as HTMLElement;
-      (awayCard.querySelector('.switch-button') as HTMLButtonElement).click();
-      await elementUpdated(el);
-      const confirmBtn = Array.from(
-        el.shadowRoot?.querySelectorAll('button[slot="footer"]') ?? [],
-      ).find((b) => b.classList.contains('primary')) as HTMLButtonElement;
-      confirmBtn.click();
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      // Live state is still disarmed → standby is "active". But because a
-      // switch is pending, standby must still show a Switch button (cancel
-      // affordance), not the "Current mode" label.
-      const standbyCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (c) => c.textContent?.includes('Standby'),
-      ) as HTMLElement;
-      const standbyBtn = standbyCard.querySelector('.switch-button') as HTMLButtonElement;
-      expect(standbyBtn, 'standby must expose Switch button during pending arming').to.exist;
-      expect(standbyBtn.disabled, 'standby cancel button must be clickable').to.equal(false);
-    });
-
-    it('clears pending state when hass.states reaches the target mode', async () => {
-      // After live state catches up, the "Switching…" indicator goes away
-      // and the target card becomes the live-active "Current mode" card.
-      const hass = makeHass('disarmed');
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      // Switch to Away.
-      const awayCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find((c) =>
-        c.textContent?.includes('Away'),
-      ) as HTMLElement;
-      (awayCard.querySelector('.switch-button') as HTMLButtonElement).click();
-      await elementUpdated(el);
-      (
-        Array.from(el.shadowRoot?.querySelectorAll('button[slot="footer"]') ?? []).find((b) =>
-          b.classList.contains('primary'),
-        ) as HTMLButtonElement
-      ).click();
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      // SocketIO catches up.
-      el.hass = {
-        ...hass,
-        states: {
-          'alarm_control_panel.abode_alarm': {
-            entity_id: 'alarm_control_panel.abode_alarm',
-            state: 'armed_away',
-          },
-        },
-      };
-      await elementUpdated(el);
-
-      // Pending cleared → Away is now the "Current mode" card.
-      const updatedAwayCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (c) => c.textContent?.includes('Away'),
-      );
-      expect(updatedAwayCard?.textContent).to.not.include('Switching');
-      expect(updatedAwayCard?.textContent).to.include('Current mode');
-    });
-
-    it('does not clear pending or surface an error when a superseded switch rejects', async () => {
-      // Race scenario: live=armed_home. User clicks Switch to Away (setMode
-      // hangs), then clicks Switch to Standby to redirect before the first
-      // call completes. _targetMode is now 'standby' (live=armed_home, so
-      // the pending indicator sticks). If the original Away setMode then
-      // rejects, its catch block must not clobber the standby pending
-      // indicator or surface a misleading error for the stale request.
-      let rejectAway!: (e: Error) => void;
-      const awayPromise = new Promise<void>((_resolve, reject) => {
-        rejectAway = reject;
-      });
-      let awaySent = false;
-
-      const hass = createMockHass({
-        callWS: ((params: { type: string; mode_id?: string }) => {
-          if (params.type === 'abode_security/modes/set' && params.mode_id === 'away') {
-            awaySent = true;
-            return awayPromise;
-          }
-          if (params.type === 'abode_security/modes/set' && params.mode_id === 'standby') {
-            return Promise.resolve({ success: true });
-          }
-          if (params.type === 'abode_security/modes/list') {
-            return Promise.resolve({
-              modes: createMockModes(),
-              panel_entity_id: 'alarm_control_panel.abode_alarm',
-            });
-          }
-          if (params.type === 'abode_security/actions/list') {
-            return Promise.resolve({ actions: [] });
-          }
-          return Promise.resolve({ success: true });
-        }) as HomeAssistant['callWS'],
-        states: {
-          'alarm_control_panel.abode_alarm': {
-            entity_id: 'alarm_control_panel.abode_alarm',
-            state: 'armed_home',
-          },
-        },
-      });
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      // First switch: Away. setMode hangs on awayPromise.
-      const awayCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find((c) =>
-        c.textContent?.includes('Away'),
-      ) as HTMLElement;
-      (awayCard.querySelector('.switch-button') as HTMLButtonElement).click();
-      await elementUpdated(el);
-      (
-        Array.from(el.shadowRoot?.querySelectorAll('button[slot="footer"]') ?? []).find((b) =>
-          b.classList.contains('primary'),
-        ) as HTMLButtonElement
-      ).click();
-      await aTimeout(0);
-      await elementUpdated(el);
-      expect(awaySent, 'first setMode(away) must be in-flight').to.equal(true);
-
-      // Second switch: Standby. This overwrites _targetMode = 'standby'.
-      const standbyCard = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (c) => c.textContent?.includes('Standby'),
-      ) as HTMLElement;
-      (standbyCard.querySelector('.switch-button') as HTMLButtonElement).click();
-      await elementUpdated(el);
-      (
-        Array.from(el.shadowRoot?.querySelectorAll('button[slot="footer"]') ?? []).find((b) =>
-          b.classList.contains('primary'),
-        ) as HTMLButtonElement
-      ).click();
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      // Standby setMode resolved. Live state is still armed_home, so
-      // _targetMode = 'standby' stays as the visible pending indicator.
-      const standbyCardMid = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (c) => c.textContent?.includes('Standby'),
-      );
-      expect(standbyCardMid?.textContent).to.include('Switching');
-
-      // Now reject the stale Away request.
-      rejectAway(new Error('away setMode failed'));
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      // Standby pending must still be visible — the stale-rejection guard
-      // kept _targetMode and skipped the error banner.
-      const standbyCardAfter = Array.from(el.shadowRoot?.querySelectorAll('.mode-card') ?? []).find(
-        (c) => c.textContent?.includes('Standby'),
-      );
-      expect(
-        standbyCardAfter?.textContent,
-        'standby pending must survive the stale rejection',
-      ).to.include('Switching');
-      const banner = el.shadowRoot?.querySelector('.operation-error');
-      expect(banner, 'stale rejection must not show an error banner').to.equal(null);
-    });
-
-    it('falls back to the cached active flag when panel_entity_id is null', async () => {
-      // Accounts without an Abode alarm device — backend returns
-      // panel_entity_id=null. We still render the snapshot's `active` flag
-      // so the rest of the panel works (matches pre-#124 behavior).
-      const hass = createMockHass({
-        callWS: ((params: { type: string }) => {
-          if (params.type === 'abode_security/modes/list') {
-            const modes = createMockModes(); // home is active in fixture
-            return Promise.resolve({ modes, panel_entity_id: null });
-          }
-          if (params.type === 'abode_security/actions/list') {
-            return Promise.resolve({ actions: [] });
-          }
-          return Promise.resolve({ success: true });
-        }) as HomeAssistant['callWS'],
-      });
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-      await aTimeout(0);
-      await elementUpdated(el);
-
-      const activeCard = el.shadowRoot?.querySelector('.mode-card.active');
-      expect(activeCard?.textContent).to.include('Home');
-    });
+    const awayList = (section: AccountModes) =>
+      Array.from(
+        section.shadowRoot?.querySelectorAll('ul[aria-label="Actions for Away mode"] li') ?? [],
+      ).map((li) => li.textContent?.trim());
+    expect(awayList(sections[0])).to.deep.equal(['Both panels']);
+    expect(awayList(sections[1])).to.deep.equal(['Garage only', 'Both panels']);
   });
 
-  describe('lifecycle and async safety', () => {
-    it('does not mutate state after disconnection while _loadData is in flight (#29)', async () => {
-      let resolveModes!: (value: { modes: unknown[] }) => void;
-      const modesPromise = new Promise<{ modes: unknown[] }>((resolve) => {
-        resolveModes = resolve;
-      });
-
-      const hass = createMockHass({
-        callWS: ((params: { type: string }) => {
-          if (params.type === 'abode_security/modes/list') {
-            return modesPromise;
-          }
-          if (params.type === 'abode_security/actions/list') {
-            return Promise.resolve({ actions: [] });
-          }
-          return Promise.resolve({ success: true });
-        }) as HomeAssistant['callWS'],
-      });
-
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
-
-      el.remove();
-      resolveModes({ modes: createMockModes() });
-      await modesPromise;
-      await aTimeout(0);
-
-      // @ts-expect-error - accessing private property for testing
-      expect(el._modes).to.deep.equal([], 'modes must not mutate after disconnect');
-      // @ts-expect-error - accessing private property for testing
-      expect(el._loading).to.equal(true, '_loading must remain true (state ignored)');
-    });
+  it('omits the username line for non-admins', async () => {
+    const calls: Call[] = [];
+    const { sections } = await renderTab(
+      twoAccounts.map((a) => ({ ...a, username: null })),
+      calls,
+    );
+    expect(sections[1].shadowRoot?.querySelector('.account-meta')?.textContent).to.equal(
+      'alarm_control_panel.abode_alarm_2',
+    );
   });
 
-  describe('schedules section', () => {
-    it('renders both .modes-grid and abode-schedules-section', async () => {
-      const hass = createMockHass();
-      const el = await fixture<ModesTab>(html` <abode-modes-tab .hass=${hass}></abode-modes-tab> `);
+  it("the second section's switch sends modes/set with the second entry_id", async () => {
+    const calls: Call[] = [];
+    const { sections } = await renderTab(twoAccounts, calls);
+    const second = sections[1];
 
-      // @ts-expect-error - accessing private property for testing
-      el._modes = createMockModes();
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
+    const standby = second.shadowRoot?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Switch Garage to Standby mode"]',
+    );
+    standby!.click();
+    await elementUpdated(second);
+    const confirm = second.shadowRoot?.querySelector<HTMLButtonElement>(
+      'button[slot="footer"].primary',
+    );
+    confirm!.click();
+    await aTimeout(0);
 
-      expect(el.shadowRoot?.querySelector('.modes-grid')).to.exist;
-      expect(el.shadowRoot?.querySelector('abode-schedules-section')).to.exist;
-    });
+    const sets = calls.filter((c) => c.type === 'abode_security/modes/set');
+    expect(sets).to.deep.equal([
+      { type: 'abode_security/modes/set', entry_id: 'entry-2', mode_id: 'standby' },
+    ]);
+  });
+
+  it('a schedule created in the second section goes to the second account', async () => {
+    const calls: Call[] = [];
+    const { sections } = await renderTab(twoAccounts, calls);
+    const schedules = sections[1].shadowRoot?.querySelector('abode-schedules-section');
+    schedules!.shadowRoot!.querySelector('section')!.dispatchEvent(
+      new CustomEvent('save', {
+        detail: {
+          id: '',
+          data: { name: '', weekdays: ['mon'], arm_time: '22:00', disarm_time: '06:00' },
+        },
+        bubbles: true,
+        composed: true,
+      }),
+    );
+    await aTimeout(10);
+
+    const creates = calls.filter((c) => c.type === 'abode_security/schedules/create');
+    expect(creates.map((c) => c.entry_id)).to.deep.equal(['entry-2']);
+  });
+
+  it('with one account renders no account header, as before', async () => {
+    const calls: Call[] = [];
+    const { sections } = await renderTab(createMockAccounts(), calls);
+
+    expect(sections).to.have.length(1);
+    const root = sections[0].shadowRoot!;
+    expect(root.querySelector('.account-header')).to.not.exist;
+    expect(root.querySelectorAll('.mode-card')).to.have.length(3);
+    expect(root.querySelector('button[aria-label="Switch to Away mode"]')).to.exist;
+  });
+
+  it('says so when no account is loaded', async () => {
+    const { el } = await renderTab([], []);
+    expect(el.shadowRoot?.textContent).to.include('No Abode account is loaded.');
   });
 });

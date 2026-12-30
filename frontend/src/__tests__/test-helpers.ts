@@ -3,13 +3,7 @@
  */
 
 import type { LitElement } from 'lit';
-import type {
-  HomeAssistant,
-  AbodeAction,
-  SensorsByCategory,
-  AlarmEntity,
-  AbodeMode,
-} from '../types';
+import type { HomeAssistant, Account, AbodeAction, SensorsByCategory, AbodeMode } from '../types';
 
 /**
  * Create a mock HomeAssistant object.
@@ -43,11 +37,11 @@ export function createMockHass(
     if (params.type === 'abode_security/entities/sensors') {
       return { sensors: {} };
     }
-    if (params.type === 'abode_security/entities/alarms') {
-      return { alarms: [] };
+    if (params.type === 'abode_security/accounts/list') {
+      return { accounts: createMockAccounts() };
     }
     if (params.type === 'abode_security/config/get') {
-      return { debounce_seconds: 1.0, debug_logging: false };
+      return { debounce_seconds: 1.0, snapshot_retention_days: 30, debug_logging: false };
     }
     if (params.type === 'abode_security/entities/cameras') {
       return { cameras: [] };
@@ -75,9 +69,8 @@ export function createMockAction(overrides: Partial<AbodeAction> = {}): AbodeAct
   return {
     id: 'test-action-id',
     name: 'Test Action',
-    modes: ['home'],
     sensor_entity_ids: ['binary_sensor.door'],
-    alarm_entity_ids: ['switch.panic_alarm'],
+    targets: [{ config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['away'] }],
     enabled: true,
     delay_seconds: 0,
     last_triggered: null,
@@ -103,13 +96,17 @@ export function createMockSensors(): SensorsByCategory {
 }
 
 /**
- * Create mock alarm entities.
+ * Create mock accounts: one loaded account, `entry-1`.
  */
-export function createMockAlarms(): AlarmEntity[] {
+export function createMockAccounts(): Account[] {
   return [
-    { entity_id: 'switch.abode_panic_alarm', name: 'Panic Alarm', type: 'panic' },
-    { entity_id: 'switch.abode_fire_alarm', name: 'Fire Alarm', type: 'fire' },
-    { entity_id: 'switch.abode_medical_alarm', name: 'Medical Alarm', type: 'medical' },
+    {
+      config_entry_id: 'entry-1',
+      title: 'Home',
+      username: 'test@example.com',
+      panel_entity_id: 'alarm_control_panel.abode_alarm',
+      loaded: true,
+    },
   ];
 }
 

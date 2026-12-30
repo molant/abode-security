@@ -28,7 +28,6 @@ from homeassistant.helpers import event as ha_event
 from pytest_homeassistant.common import async_fire_time_changed
 
 from custom_components.abode_security.const import (
-    DOMAIN,
     EVENT_SCHEDULE_FIRED,
     EVENT_SCHEDULE_SKIPPED,
 )
@@ -36,10 +35,11 @@ from custom_components.abode_security.scheduling.clock import HAClock
 from custom_components.abode_security.scheduling.manager import ScheduleManager
 from custom_components.abode_security.scheduling.models import ChangeSource
 from custom_components.abode_security.scheduling.scheduler import HAScheduleClock
-from custom_components.abode_security.scheduling.store import SchedulesStore
 from custom_components.abode_security.websocket_api import (
     async_register_websocket_commands,
 )
+
+from .common import install_loaded_entry, make_schedules_store, register_abode_panel
 
 # Arm/disarm times in 2030 so they're safely in the future.
 _ARM_DT = datetime(2030, 1, 7, 22, 0, 0, tzinfo=UTC)
@@ -83,13 +83,19 @@ async def schedule_mgr(hass: HomeAssistant):
     # Use UTC so _ARM_DT / _DISARM_DT (UTC) equal the local wall-clock times that
     # async_track_time_change fires on (HA fires at local 22:00 / 06:00).
     await hass.config.async_set_time_zone("UTC")
-    store = SchedulesStore(hass)
+    entry = install_loaded_entry(hass)
+    register_abode_panel(hass, entry, _PANEL)
+    store = make_schedules_store(hass, entry.entry_id)
     mode_changer = _StateUpdatingModeChanger(hass)
     mgr = ScheduleManager(
-        hass, store, HAClock(hass), HAScheduleClock(hass), mode_changer
+        hass,
+        store,
+        HAClock(hass),
+        HAScheduleClock(hass),
+        mode_changer,
+        entry_id=entry.entry_id,
     )
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN]["schedule_manager"] = mgr
+    entry.runtime_data.schedule_manager = mgr
     await mgr.async_setup()
     async_register_websocket_commands(hass)
     yield mgr

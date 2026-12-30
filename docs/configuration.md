@@ -11,6 +11,20 @@ Add the integration from **Settings → Devices & Services → Add Integration �
 
 > Two-factor authentication is not currently supported.
 
+## Multiple accounts
+
+Every Abode account, one base unit each, is a separate entry of this integration. To add another, repeat **Settings → Devices & Services → Add Integration → Abode Security** with that account's login. The account is identified by its email with case and surrounding spaces ignored, so `Me@Example.com` and `me@example.com` are the same account and the second attempt is refused as already configured.
+
+With more than one account:
+
+- **Options** are per account: each entry has its own **Configure** dialog.
+- **Modes** shows one section per account, with that account's panel, modes and Home schedules. Each account's schedules arm and disarm only its own panel.
+- **Actions** is one list across all accounts. An action watches any Home Assistant sensors and has one target per panel it acts on: the alarm to raise on that panel (or **Event only**) and the modes of that panel in which it applies. A target fires only while its own panel is in one of its modes; the others still fire. See the [`targets` field](./notifications.md#targets--what-each-account-did) of the event.
+- **Snapshot retention** is one setting shared by every account: **Keep snapshots for N days** at the top of the **Cameras** tab.
+- **Services** that act on an account take a `config_entry_id`; see [Choosing the account](#choosing-the-account).
+
+Removing an account deletes its schedules and drops its targets from every action. An action left with no target is disabled and raises a repair issue. The other accounts keep running.
+
 ## Options
 
 After setup, open the integration's **Configure** dialog to tune:
@@ -33,6 +47,16 @@ The integration ships a visual panel at `/abode_security` with three tabs:
 ## Actions (services)
 
 > Home Assistant renamed "services" to "actions" in the UI; YAML accepts either `service:` or `action:`. Call these from **Developer Tools → Actions**.
+
+### Choosing the account
+
+`trigger_alarm`, `acknowledge_alarm`, `dismiss_alarm`, `change_setting`, `enable_test_mode` and `disable_test_mode` take an optional `config_entry_id`: the Abode account to act on, shown as the **Account** picker in Developer Tools. Leave it out while one Abode account is loaded. With more than one, a call without it fails with an error instead of picking an account. A call naming an account that is not loaded also fails. `capture_image` and `trigger_automation` have no such field: they act on the account the given entity belongs to.
+
+```yaml
+action: abode_security.enable_test_mode
+data:
+  config_entry_id: <the account's config entry id>  # the Account picker fills this in
+```
 
 ### `abode_security.trigger_alarm`
 Trigger a manual alarm. `alarm_type` is one of `PANIC`, `SILENT_PANIC`, `MEDICAL` — the only three Abode accepts on demand. `CO`, `SMOKE`, `SMOKE_CO` and `BURGLAR` are inbound classifications reported by sensors; the API rejects them with `400 errorCode 16013`, and the service refuses them up front. A non-Abode sensor therefore cannot raise a genuine Abode burglar alarm; the closest is `PANIC`, which Abode reports to monitoring as a panic, not an intrusion.

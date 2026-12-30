@@ -9,15 +9,32 @@ import { aTimeout, expect, fixture, html } from '@open-wc/testing';
 
 import '../actions-tab.js';
 import type { ActionsTab } from '../actions-tab.js';
-import type { AbodeAction, HomeAssistant } from '../types.js';
-import { createMockHass, createMockAction, elementUpdated, setState } from './test-helpers.js';
+import type { AbodeAction, Account, HomeAssistant } from '../types.js';
+import {
+  createMockAccounts,
+  createMockHass,
+  createMockAction,
+  elementUpdated,
+  setState,
+} from './test-helpers.js';
+
+const twoAccounts: Account[] = [
+  ...createMockAccounts(),
+  {
+    config_entry_id: 'entry-2',
+    title: 'Garage',
+    username: 'garage@example.com',
+    panel_entity_id: 'alarm_control_panel.abode_alarm_2',
+    loaded: true,
+  },
+];
 
 describe('ActionsTab', () => {
   describe('rendering with data', () => {
     it('shows empty state when no actions exist', async () => {
       const hass = createMockHass();
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -33,7 +50,7 @@ describe('ActionsTab', () => {
     it('shows Add Action button', async () => {
       const hass = createMockHass();
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -55,7 +72,7 @@ describe('ActionsTab', () => {
       ];
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -70,22 +87,116 @@ describe('ActionsTab', () => {
       expect(el.shadowRoot?.textContent).to.include('Action 2');
     });
 
-    it('shows mode chips for each action', async () => {
-      const hass = createMockHass();
-      const actions = [createMockAction({ modes: ['home', 'away'] })];
-
+    it('renders one Triggers chip per target, named by its account', async () => {
+      const actions = [
+        createMockAction({
+          targets: [
+            { config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['away'] },
+            { config_entry_id: 'entry-2', alarm_type: null, modes: ['away', 'home'] },
+            { config_entry_id: 'entry-gone', alarm_type: 'MEDICAL', modes: ['standby'] },
+          ],
+        }),
+      ];
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${twoAccounts} .hass=${createMockHass()}></abode-actions-tab>
       `);
+      await setState(el, { _actions: actions, _loading: false } as Partial<ActionsTab>);
 
-      // @ts-expect-error - accessing private property for testing
-      el._actions = actions;
-      // @ts-expect-error - accessing private property for testing
-      el._loading = false;
-      await elementUpdated(el);
+      const chips = Array.from(el.shadowRoot?.querySelectorAll('.trigger-chip') ?? []);
+      expect(chips.map((c) => c.textContent?.replace(/\s+/g, ' ').trim())).to.deep.equal([
+        'Home · Panic · Away',
+        'Garage · Event only · Home, Away',
+        'Unknown account · Medical · Standby',
+      ]);
+      expect(chips.map((c) => c.classList.contains('unknown'))).to.deep.equal([false, false, true]);
+    });
 
-      const modeChips = el.shadowRoot?.querySelectorAll('.mode-chip');
-      expect(modeChips?.length).to.equal(2);
+    it('waits for the accounts before rendering the list', async () => {
+      const el = await fixture<ActionsTab>(html`
+        <abode-actions-tab .hass=${createMockHass()}></abode-actions-tab>
+      `);
+      await setState(el, {
+        _actions: [createMockAction()],
+        _loading: false,
+      } as Partial<ActionsTab>);
+      expect(el.shadowRoot?.querySelector('.action-row')).to.not.exist;
+      expect(el.shadowRoot?.textContent).to.include('Loading actions');
+    });
+
+    describe('panel filter', () => {
+      const actions = [
+        createMockAction({ id: 'a', name: 'House only' }),
+        createMockAction({
+          id: 'b',
+          name: 'Both',
+          targets: [
+            { config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['away'] },
+            { config_entry_id: 'entry-2', alarm_type: 'PANIC', modes: ['away'] },
+          ],
+        }),
+      ];
+      const names = (el: ActionsTab) =>
+        Array.from(el.shadowRoot?.querySelectorAll('.action-name') ?? []).map((n) =>
+          n.textContent?.trim(),
+        );
+
+      it("choosing an account hides actions that don't target it", async () => {
+        const el = await fixture<ActionsTab>(html`
+          <abode-actions-tab .accounts=${twoAccounts} .hass=${createMockHass()}></abode-actions-tab>
+        `);
+        await setState(el, { _actions: actions, _loading: false } as Partial<ActionsTab>);
+
+        const buttons = Array.from(
+          el.shadowRoot?.querySelectorAll<HTMLButtonElement>('.panel-filter button') ?? [],
+        );
+        expect(buttons.map((b) => b.textContent?.trim())).to.deep.equal(['All', 'Home', 'Garage']);
+        expect(buttons[0].getAttribute('aria-pressed')).to.equal('true');
+        expect(names(el)).to.deep.equal(['House only', 'Both']);
+
+        buttons[2].click();
+        await elementUpdated(el);
+        expect(buttons[2].getAttribute('aria-pressed')).to.equal('true');
+        expect(buttons[0].getAttribute('aria-pressed')).to.equal('false');
+        expect(names(el)).to.deep.equal(['Both']);
+
+        buttons[0].click();
+        await elementUpdated(el);
+        expect(names(el)).to.deep.equal(['House only', 'Both']);
+      });
+
+      it('drops the filter when its account is no longer listed', async () => {
+        const el = await fixture<ActionsTab>(html`
+          <abode-actions-tab .accounts=${twoAccounts} .hass=${createMockHass()}></abode-actions-tab>
+        `);
+        await setState(el, {
+          _actions: actions,
+          _loading: false,
+          _filterEntryId: 'entry-2',
+        } as Partial<ActionsTab>);
+        expect(names(el)).to.deep.equal(['Both']);
+
+        el.accounts = [twoAccounts[0], { ...twoAccounts[1], config_entry_id: 'entry-3' }];
+        await elementUpdated(el);
+        expect(names(el)).to.deep.equal(['House only', 'Both']);
+        const all = el.shadowRoot?.querySelector('.panel-filter button');
+        expect(all?.getAttribute('aria-pressed')).to.equal('true');
+
+        el.accounts = createMockAccounts();
+        await elementUpdated(el);
+        expect(names(el)).to.deep.equal(['House only', 'Both']);
+      });
+
+      it('is not rendered with one account', async () => {
+        const el = await fixture<ActionsTab>(html`
+          <abode-actions-tab
+            .accounts=${createMockAccounts()}
+            .hass=${createMockHass()}
+          ></abode-actions-tab>
+        `);
+        await setState(el, { _actions: actions, _loading: false } as Partial<ActionsTab>);
+        expect(el.shadowRoot?.querySelector('.panel-filter')).to.not.exist;
+        expect(el.shadowRoot?.querySelectorAll('.panel-filter button')).to.have.length(0);
+      });
     });
 
     it('shows disabled styling for disabled actions', async () => {
@@ -93,7 +204,7 @@ describe('ActionsTab', () => {
       const actions = [createMockAction({ enabled: false })];
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -110,7 +221,7 @@ describe('ActionsTab', () => {
       const hass = createMockHass();
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -130,7 +241,7 @@ describe('ActionsTab', () => {
       const hass = createMockHass();
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -146,6 +257,7 @@ describe('ActionsTab', () => {
 
       const editor = el.shadowRoot?.querySelector('abode-action-editor');
       expect(editor).to.exist;
+      expect(editor?.accounts.map((a) => a.config_entry_id)).to.deep.equal(['entry-1']);
     });
 
     it('shows delete confirmation dialog', async () => {
@@ -153,7 +265,7 @@ describe('ActionsTab', () => {
       const actions = [createMockAction()];
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -179,7 +291,7 @@ describe('ActionsTab', () => {
       const actions = [createMockAction()];
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -224,7 +336,7 @@ describe('ActionsTab', () => {
       ];
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       // @ts-expect-error - accessing private property for testing
       el._actions = actions;
@@ -265,7 +377,7 @@ describe('ActionsTab', () => {
       ];
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       // @ts-expect-error - accessing private property for testing
       el._actions = actions;
@@ -293,7 +405,7 @@ describe('ActionsTab', () => {
       const actions = [createMockAction({ id: 'a1', name: 'A1' })];
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       // @ts-expect-error - accessing private property for testing
       el._actions = actions;
@@ -327,7 +439,7 @@ describe('ActionsTab', () => {
       const hass = createMockHass();
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -343,7 +455,7 @@ describe('ActionsTab', () => {
       const hass = createMockHass();
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -360,7 +472,7 @@ describe('ActionsTab', () => {
       const recentTime = new Date().toISOString();
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -373,6 +485,46 @@ describe('ActionsTab', () => {
       expect(triggerItems?.length).to.equal(1);
       expect(el.shadowRoot?.textContent).to.include('Recent Action');
     });
+
+    async function resultChips(last_targets: AbodeAction['last_targets']) {
+      const el = await fixture<ActionsTab>(html`
+        <abode-actions-tab .accounts=${twoAccounts} .hass=${createMockHass()}></abode-actions-tab>
+      `);
+      await setState(el, {
+        _actions: [createMockAction({ last_triggered: new Date().toISOString(), last_targets })],
+        _loading: false,
+      } as Partial<ActionsTab>);
+      const chips = el.shadowRoot!.querySelectorAll('.trigger-item .trigger-chip');
+      return [...chips].map((chip) => ({
+        text: chip.textContent!.replace(/\s+/g, ' ').trim(),
+        classes: chip.className,
+      }));
+    }
+
+    it('shows what each panel did', async () => {
+      const chips = await resultChips([
+        { config_entry_id: 'entry-2', mode: 'away', alarm_type: 'PANIC', outcome: 'armed' },
+        { config_entry_id: 'entry-1', mode: 'home', alarm_type: 'PANIC', outcome: 'skipped' },
+        { config_entry_id: 'entry-1', mode: 'home', alarm_type: 'MEDICAL', outcome: 'failed' },
+        { config_entry_id: 'entry-1', mode: 'home', alarm_type: null, outcome: 'event_only' },
+        { config_entry_id: 'gone', mode: null, alarm_type: null, outcome: 'skipped' },
+      ]);
+
+      expect(chips.map((c) => c.text)).to.deep.equal([
+        'Garage · Panic',
+        'Home · Panic skipped: in Home',
+        'Home · Medical failed',
+        'Home · Event only',
+        'Unknown account · Event only skipped: panel mode unknown',
+      ]);
+      expect(chips[1].classes).to.include('skipped');
+      expect(chips[2].classes).to.include('failed');
+    });
+
+    it('shows only the name for actions that last fired before results were stored', async () => {
+      expect(await resultChips(undefined)).to.deep.equal([]);
+      expect(await resultChips(null)).to.deep.equal([]);
+    });
   });
 
   describe('accessibility', () => {
@@ -380,7 +532,7 @@ describe('ActionsTab', () => {
       const hass = createMockHass();
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -397,7 +549,7 @@ describe('ActionsTab', () => {
       const hass = createMockHass();
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -414,7 +566,7 @@ describe('ActionsTab', () => {
       const hass = createMockHass();
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -431,7 +583,7 @@ describe('ActionsTab', () => {
       const hass = createMockHass();
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // @ts-expect-error - accessing private property for testing
@@ -469,7 +621,7 @@ describe('ActionsTab', () => {
       });
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       // _loadData is in flight, awaiting actionsPromise. Disconnect first…
@@ -502,7 +654,7 @@ describe('ActionsTab', () => {
       });
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
 
       el.remove();
@@ -542,7 +694,7 @@ describe('ActionsTab', () => {
       });
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, { _actions: [original], _loading: false } as Partial<ActionsTab>);
 
@@ -582,7 +734,7 @@ describe('ActionsTab', () => {
       });
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, { _actions: [original], _loading: false } as Partial<ActionsTab>);
 
@@ -617,7 +769,7 @@ describe('ActionsTab', () => {
       });
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, { _actions: [original], _loading: false } as Partial<ActionsTab>);
 
@@ -652,7 +804,7 @@ describe('ActionsTab', () => {
       });
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, { _actions: [original], _loading: false } as Partial<ActionsTab>);
 
@@ -681,7 +833,7 @@ describe('ActionsTab', () => {
       });
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, { _actions: [action], _loading: false } as Partial<ActionsTab>);
 
@@ -720,7 +872,7 @@ describe('ActionsTab', () => {
       });
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, { _actions: [action], _loading: false } as Partial<ActionsTab>);
 
@@ -753,7 +905,7 @@ describe('ActionsTab', () => {
       });
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, { _actions: [action], _loading: false } as Partial<ActionsTab>);
 
@@ -787,7 +939,7 @@ describe('ActionsTab', () => {
       });
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, { _actions: [action], _loading: false } as Partial<ActionsTab>);
 
@@ -815,7 +967,7 @@ describe('ActionsTab', () => {
       });
 
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       // Wait for connectedCallback's _loadData to reject and re-render.
       await aTimeout(0);
@@ -850,7 +1002,7 @@ describe('ActionsTab', () => {
       it(`renders "${expected}" for ${secondsAgo}s ago`, async () => {
         const hass = createMockHass();
         const el = await fixture<ActionsTab>(html`
-          <abode-actions-tab .hass=${hass}></abode-actions-tab>
+          <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
         `);
         const iso = new Date(Date.now() - secondsAgo * 1000).toISOString();
         // @ts-expect-error - calling private method for testing
@@ -867,7 +1019,7 @@ describe('ActionsTab', () => {
       // mismatch is impossible.
       const hass = createMockHass();
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       const date = new Date(Date.now() - 60 * 60 * 24 * 7 * 1000);
       const iso = date.toISOString();
@@ -882,7 +1034,7 @@ describe('ActionsTab', () => {
     it('returns empty string for null', async () => {
       const hass = createMockHass();
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       // @ts-expect-error - calling private method for testing
       expect(el._formatTime(null)).to.equal('');
@@ -909,7 +1061,7 @@ describe('ActionsTab', () => {
       async function mountWithOutcome(last_outcome: AbodeAction['last_outcome']) {
         const hass = hassWithStates({ 'binary_sensor.front': 'off' });
         const el = await fixture<ActionsTab>(html`
-          <abode-actions-tab .hass=${hass}></abode-actions-tab>
+          <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
         `);
         await setState(el, {
           _actions: [
@@ -973,7 +1125,7 @@ describe('ActionsTab', () => {
         }),
       ];
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, {
         _actions: actions,
@@ -997,7 +1149,7 @@ describe('ActionsTab', () => {
         }),
       ];
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, {
         _actions: actions,
@@ -1024,7 +1176,7 @@ describe('ActionsTab', () => {
         }),
       ];
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, {
         _actions: actions,
@@ -1056,7 +1208,7 @@ describe('ActionsTab', () => {
         }),
       ];
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hass}></abode-actions-tab>
+        <abode-actions-tab .accounts=${createMockAccounts()} .hass=${hass}></abode-actions-tab>
       `);
       await setState(el, {
         _actions: actions,
@@ -1082,7 +1234,10 @@ describe('ActionsTab', () => {
         }),
       ];
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${initialHass}></abode-actions-tab>
+        <abode-actions-tab
+          .accounts=${createMockAccounts()}
+          .hass=${initialHass}
+        ></abode-actions-tab>
       `);
       await setState(el, {
         _actions: actions,
@@ -1131,7 +1286,10 @@ describe('ActionsTab', () => {
 
     it('is hidden when debug_logging is false', async () => {
       const el = await fixture<ActionsTab>(html`
-        <abode-actions-tab .hass=${hassWithDebug(false)}></abode-actions-tab>
+        <abode-actions-tab
+          .accounts=${createMockAccounts()}
+          .hass=${hassWithDebug(false)}
+        ></abode-actions-tab>
       `);
       // Wait for the initial load + Promise.all to settle.
       await aTimeout(0);
@@ -1163,7 +1321,10 @@ describe('ActionsTab', () => {
 
       try {
         const el = await fixture<ActionsTab>(html`
-          <abode-actions-tab .hass=${hassWithDebug(true)}></abode-actions-tab>
+          <abode-actions-tab
+            .accounts=${createMockAccounts()}
+            .hass=${hassWithDebug(true)}
+          ></abode-actions-tab>
         `);
         await aTimeout(0);
         await elementUpdated(el);

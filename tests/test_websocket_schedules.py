@@ -3,39 +3,51 @@
 from __future__ import annotations
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 
 from custom_components.abode_security.const import DOMAIN
 from custom_components.abode_security.scheduling.clock import HAClock
 from custom_components.abode_security.scheduling.manager import ScheduleManager
 from custom_components.abode_security.scheduling.mode_changer import HAModeChanger
 from custom_components.abode_security.scheduling.scheduler import HAScheduleClock
-from custom_components.abode_security.scheduling.store import SchedulesStore
 from custom_components.abode_security.websocket_api import (
     async_register_websocket_commands,
 )
 
+from .common import install_loaded_entry, make_schedules_store
+
 
 @pytest.fixture
-async def schedule_manager(hass):
-    store = SchedulesStore(hass)
+async def loaded_entry(hass):
+    return install_loaded_entry(hass)
+
+
+@pytest.fixture
+async def schedule_manager(hass, loaded_entry):
+    store = make_schedules_store(hass, loaded_entry.entry_id)
     mgr = ScheduleManager(
         hass,
         store,
         HAClock(hass),
         HAScheduleClock(hass),
-        HAModeChanger(hass),
+        HAModeChanger(hass, loaded_entry.entry_id),
+        entry_id=loaded_entry.entry_id,
     )
+    loaded_entry.runtime_data.schedule_manager = mgr
     await mgr.async_setup()
     yield mgr
     await mgr.async_shutdown()
 
 
 @pytest.fixture
-async def setup_schedules_ws(hass, schedule_manager):
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN]["schedule_manager"] = schedule_manager
+async def setup_schedules_ws(hass, schedule_manager, loaded_entry):  # noqa: ARG001
     async_register_websocket_commands(hass)
     return schedule_manager
+
+
+def _manager(hass) -> ScheduleManager:
+    (entry,) = hass.config_entries.async_loaded_entries(DOMAIN)
+    return entry.runtime_data.schedule_manager
 
 
 @pytest.mark.usefixtures("mock_abode", "setup_schedules_ws")
@@ -52,7 +64,7 @@ class TestSchedulesWS:
 
     async def test_list_sorted_by_created_at(self, hass, hass_ws_client) -> None:
         """Two schedules are returned oldest-first."""
-        mgr: ScheduleManager = hass.data[DOMAIN]["schedule_manager"]
+        mgr: ScheduleManager = _manager(hass)
         p1 = await mgr.async_create(
             weekdays=["mon"],
             arm_time="22:00",
@@ -74,7 +86,7 @@ class TestSchedulesWS:
         assert ids[1] == p2.id
 
     async def test_list_stable_across_calls(self, hass, hass_ws_client) -> None:
-        mgr: ScheduleManager = hass.data[DOMAIN]["schedule_manager"]
+        mgr: ScheduleManager = _manager(hass)
         await mgr.async_create(weekdays=["mon"], arm_time="22:00", disarm_time="06:00")
         await mgr.async_create(weekdays=["tue"], arm_time="08:00", disarm_time="17:00")
 
@@ -166,7 +178,7 @@ class TestSchedulesWS:
 
     async def test_update_partial_name(self, hass, hass_ws_client) -> None:
         """Update only the name; other fields are preserved."""
-        mgr: ScheduleManager = hass.data[DOMAIN]["schedule_manager"]
+        mgr: ScheduleManager = _manager(hass)
         pair = await mgr.async_create(
             name="Old Name",
             weekdays=["mon"],
@@ -192,7 +204,7 @@ class TestSchedulesWS:
         self, hass, hass_ws_client
     ) -> None:
         """Update with only schedule_id (no mutable fields) → validation_error."""
-        mgr: ScheduleManager = hass.data[DOMAIN]["schedule_manager"]
+        mgr: ScheduleManager = _manager(hass)
         pair = await mgr.async_create(
             weekdays=["mon"],
             arm_time="22:00",
@@ -228,7 +240,7 @@ class TestSchedulesWS:
     # --- delete ---
 
     async def test_delete_happy_path(self, hass, hass_ws_client) -> None:
-        mgr: ScheduleManager = hass.data[DOMAIN]["schedule_manager"]
+        mgr: ScheduleManager = _manager(hass)
         pair = await mgr.async_create(
             weekdays=["mon"],
             arm_time="22:00",
@@ -251,11 +263,73 @@ class TestSchedulesWS:
         assert not resp2["success"]
         assert resp2["error"]["code"] == "not_found"
 
-    # --- not_ready ---
+    # --- entry_id scoping ---
+
+    async def test_list_entry_required_with_two_loaded_entries(
+        self, hass, hass_ws_client
+    ) -> None:
+        """With two loaded accounts no single manager is picked."""
+        install_loaded_entry(hass, schedule_manager=_manager(hass))
+
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "abode_security/schedules/list"})
+        resp = await client.receive_json()
+
+        assert resp["error"]["code"] == "entry_required"
+
+    async def test_create_with_entry_id_stores_in_that_accounts_store(
+        self, hass, hass_ws_client, schedule_manager
+    ) -> None:
+        other = install_loaded_entry(hass)
+        other_manager = ScheduleManager(
+            hass,
+            make_schedules_store(hass, other.entry_id),
+            HAClock(hass),
+            HAScheduleClock(hass),
+            HAModeChanger(hass, other.entry_id),
+            entry_id=other.entry_id,
+        )
+        other.runtime_data.schedule_manager = other_manager
+        await other_manager.async_setup()
+
+        try:
+            client = await hass_ws_client(hass)
+            await client.send_json(
+                {
+                    "id": 1,
+                    "type": "abode_security/schedules/create",
+                    "entry_id": other.entry_id,
+                    "weekdays": ["mon"],
+                    "arm_time": "22:00",
+                    "disarm_time": "06:00",
+                }
+            )
+            resp = await client.receive_json()
+
+            assert resp["success"]
+            assert [p.id for p in await other_manager.async_get_all()] == [
+                resp["result"]["id"]
+            ]
+            assert await schedule_manager.async_get_all() == []
+        finally:
+            await other_manager.async_shutdown()
+
+    async def test_list_not_ready_without_loaded_entries(
+        self, hass, hass_ws_client, loaded_entry
+    ) -> None:
+        """No loaded account means not_ready."""
+        loaded_entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+        assert hass.config_entries.async_loaded_entries(DOMAIN) == []
+
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "abode_security/schedules/list"})
+        resp = await client.receive_json()
+        assert resp["error"]["code"] == "not_ready"
 
     async def test_list_not_ready(self, hass, hass_ws_client) -> None:
         """list returns not_ready when schedule_manager absent."""
-        hass.data[DOMAIN].pop("schedule_manager", None)
+        (entry,) = hass.config_entries.async_loaded_entries(DOMAIN)
+        entry.runtime_data.schedule_manager = None
 
         client = await hass_ws_client(hass)
         await client.send_json({"id": 1, "type": "abode_security/schedules/list"})

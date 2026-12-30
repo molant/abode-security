@@ -1,16 +1,25 @@
 import { LitElement, html, css, nothing } from 'lit';
+import type { PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type {
   HomeAssistant,
+  Account,
   AbodeAction,
-  Mode,
+  ActionTarget,
   SensorsByCategory,
   SensorEntity,
-  AlarmEntity,
 } from './types';
-import { MODES, getEntityState, isUnavailableState } from './types';
-import { fetchSensors, fetchAlarms, createAction, updateAction, wsErrorMessage } from './api';
+import {
+  ALARM_LABELS,
+  MAX_TARGETS,
+  getEntityState,
+  isUnavailableState,
+  targetSummary,
+} from './types';
+import { fetchSensors, createAction, updateAction, wsErrorMessage } from './api';
 import './abode-modal';
+import './target-card';
+import type { TargetCardValue } from './target-card';
 import { themedFormControls } from './form-controls';
 
 // "Toggle membership of `value` in a string array" — pure, no `this` access,
@@ -137,27 +146,29 @@ function describeState(state: string, category: string): string {
  * @prop {HomeAssistant} hass        - Required.
  * @prop {AbodeAction | null} action - Existing action to edit, or null
  *                                     to start a fresh "create" form.
+ * @prop {Account[]} accounts        - Loaded accounts, one target card each.
  */
 @customElement('abode-action-editor')
 export class ActionEditor extends LitElement {
   @property({ attribute: false }) hass!: HomeAssistant;
   @property({ attribute: false }) action: AbodeAction | null = null;
+  @property({ attribute: false }) accounts: Account[] = [];
 
   @state() private _name = '';
-  @state() private _modes: Mode[] = [];
   @state() private _delaySeconds = 0;
   @state() private _selectedSensors: string[] = [];
-  @state() private _selectedAlarms: string[] = [];
+  // One card per loaded account, keyed by entry id.
+  @state() private _cards: Record<string, TargetCardValue> = {};
   @state() private _sensors: SensorsByCategory | null = null;
-  @state() private _alarms: AlarmEntity[] = [];
+  // Field errors; a card's own error is keyed `card:<entry id>`.
   @state() private _errors: Record<string, string> = {};
   @state() private _saving = false;
   @state() private _loading = true;
   @state() private _loadError: string | null = null;
-  // Set when Save is pressed on an action with no alarm selected. The second
-  // press goes through. An action named "Call the police" that is silently
-  // notification-only is the single most dangerous thing this editor can
-  // produce, so it takes an explicit acknowledgement.
+  // Set when Save is pressed on an action that would raise no alarm. The
+  // second press goes through. An action named "Call the police" that is
+  // silently notification-only is the single most dangerous thing this
+  // editor can produce, so it takes an explicit acknowledgement.
   @state() private _confirmNotificationOnly = false;
   // Sensor categories collapse by default to keep the form scannable
   // (#113). Edit mode seeds this with categories that already contain
@@ -217,25 +228,6 @@ export class ActionEditor extends LitElement {
       color: var(--error-color, #f44336);
       font-size: 12px;
       margin-top: 4px;
-    }
-
-    .checkbox-group {
-      display: flex;
-      gap: 16px;
-      flex-wrap: wrap;
-    }
-
-    .checkbox-group label {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-weight: normal;
-      cursor: pointer;
-    }
-
-    .checkbox-group input[type='checkbox'] {
-      width: 18px;
-      height: 18px;
     }
 
     .delay-control {
@@ -403,6 +395,13 @@ export class ActionEditor extends LitElement {
       opacity: 0.7;
     }
 
+    .entity-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
     .entity-name {
       white-space: nowrap;
       overflow: hidden;
@@ -518,23 +517,34 @@ export class ActionEditor extends LitElement {
       flex-shrink: 0;
     }
 
-    .alarm-list {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 8px 16px;
-      border: 1px solid var(--divider-color, #e0e0e0);
-      border-radius: 4px;
-      padding: 12px;
-      max-height: 150px;
-      overflow-y: auto;
+    .target-cards {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
     }
 
-    .alarm-list label {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-weight: normal;
-      cursor: pointer;
+    .unavailable-targets {
+      margin: 0 0 12px;
+      padding: 0;
+      list-style: none;
+      font-size: 13px;
+      color: var(--warning-color, #e65100);
+    }
+
+    .hint {
+      margin: 8px 0 0;
+      font-size: 13px;
+      color: var(--secondary-text-color);
+    }
+
+    .source-tag {
+      flex: none;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--secondary-background-color, #eceff1);
+      color: var(--primary-text-color);
     }
 
     /* Footer button styles — applied to <button slot="footer"> inside <abode-modal>.
@@ -628,13 +638,29 @@ export class ActionEditor extends LitElement {
     // if that ever becomes a persistent element toggled by an attribute.
     this._confirmNotificationOnly = false;
     // Populate from `this.action` synchronously *before* the async load so a
-    // disconnect mid-fetch can't mutate _name/_modes/etc. on a detached
-    // element. _populateForm only depends on the `action` prop, not on the
-    // sensors/alarms being loaded, so it's safe to run first.
-    if (this.action) {
-      this._populateForm();
-    }
+    // disconnect mid-fetch can't mutate _name/_cards/etc. on a detached
+    // element. _populateForm only depends on the `action` and `accounts`
+    // props, not on the sensors being loaded, so it's safe to run first.
+    this._populateForm();
     await this._loadEntities();
+  }
+
+  // The panel can hand over a new account list while the editor is open. An
+  // account without a card yet gets one, filled from its stored target, so
+  // that target is neither hidden nor dropped on save.
+  willUpdate(changed: PropertyValues) {
+    if (!changed.has('accounts')) return;
+    const missing = this.accounts.filter((a) => !(a.config_entry_id in this._cards));
+    if (missing.length === 0) return;
+    const sources = this._cardSources();
+    const cards = { ...this._cards };
+    for (const { config_entry_id: id } of missing) {
+      const target = sources.get(id);
+      cards[id] = target
+        ? { checked: true, alarm: target.alarm_type, modes: [...target.modes] }
+        : { checked: false, alarm: null, modes: [] };
+    }
+    this._cards = cards;
   }
 
   disconnectedCallback() {
@@ -654,13 +680,9 @@ export class ActionEditor extends LitElement {
     this._loading = true;
     this._loadError = null;
     try {
-      const [sensors, alarms] = await Promise.all([
-        fetchSensors(this.hass),
-        fetchAlarms(this.hass),
-      ]);
+      const sensors = await fetchSensors(this.hass);
       if (signal.aborted) return;
       this._sensors = sensors;
-      this._alarms = alarms;
       // Editing an action: auto-expand categories that contain at least
       // one already-selected sensor so the user can immediately see and
       // adjust their existing picks (#113). New actions stay fully
@@ -676,29 +698,86 @@ export class ActionEditor extends LitElement {
       }
     } catch (err) {
       if (signal.aborted) return;
-      this._loadError = err instanceof Error ? err.message : 'Failed to load sensors and alarms';
+      this._loadError = err instanceof Error ? err.message : 'Failed to load sensors';
     } finally {
       if (!signal.aborted) this._loading = false;
     }
   }
 
   private _populateForm() {
-    if (!this.action) return;
-    this._name = this.action.name;
-    this._modes = [...this.action.modes];
-    this._delaySeconds = this.action.delay_seconds;
-    this._selectedSensors = [...this.action.sensor_entity_ids];
-    // Single-select for alarms now. Backend still accepts an array
-    // and existing storage may legitimately hold >1 alarm from before
-    // the UI restriction (the Abode timeline only meaningfully fires
-    // one alarm at a time anyway). Show the first one as selected;
-    // on save we persist only that one — a lazy migration on edit.
-    this._selectedAlarms = this.action.alarm_entity_ids.slice(0, 1);
+    const cards: Record<string, TargetCardValue> = {};
+    for (const account of this.accounts) {
+      // A new action on the only account starts with that card checked.
+      cards[account.config_entry_id] = {
+        checked: !this.action && this.accounts.length === 1,
+        alarm: null,
+        modes: [],
+      };
+    }
+    if (this.action) {
+      this._name = this.action.name;
+      this._delaySeconds = this.action.delay_seconds;
+      this._selectedSensors = [...this.action.sensor_entity_ids];
+      for (const [id, target] of this._cardSources()) {
+        cards[id] = { checked: true, alarm: target.alarm_type, modes: [...target.modes] };
+      }
+    }
+    this._cards = cards;
   }
 
-  private _toggleMode(mode: Mode) {
-    this._modes = toggleIn(this._modes, mode);
-    this._clearError('modes');
+  // The stored target each card shows: the first, in stored order, on each
+  // loaded account. Every other stored target is kept as it is on save.
+  private _cardSources(): Map<string, ActionTarget> {
+    const loaded = new Set(this.accounts.map((a) => a.config_entry_id));
+    const sources = new Map<string, ActionTarget>();
+    for (const target of this.action?.targets ?? []) {
+      if (loaded.has(target.config_entry_id) && !sources.has(target.config_entry_id)) {
+        sources.set(target.config_entry_id, target);
+      }
+    }
+    return sources;
+  }
+
+  // Stored targets no card shows, kept on save: later ones on a loaded
+  // account and every one on an account that isn't loaded.
+  private _keptTargets(): ActionTarget[] {
+    const shown = new Set(this._cardSources().values());
+    return (this.action?.targets ?? []).filter((t) => !shown.has(t));
+  }
+
+  private _cardTarget(entryId: string): ActionTarget {
+    const card = this._cards[entryId];
+    return { config_entry_id: entryId, alarm_type: card.alarm, modes: card.modes };
+  }
+
+  // The save payload: stored targets keep their order, each card-shown one
+  // replaced by its card (or dropped, if unchecked), then newly checked
+  // cards in account order.
+  private _buildTargets(): ActionTarget[] {
+    const sources = this._cardSources();
+    const shown = new Set(sources.values());
+    const targets: ActionTarget[] = [];
+    for (const target of this.action?.targets ?? []) {
+      if (!shown.has(target)) targets.push(target);
+      else if (this._cards[target.config_entry_id]?.checked) {
+        targets.push(this._cardTarget(target.config_entry_id));
+      }
+    }
+    for (const account of this.accounts) {
+      const id = account.config_entry_id;
+      if (!sources.has(id) && this._cards[id]?.checked) targets.push(this._cardTarget(id));
+    }
+    return targets;
+  }
+
+  private _updateCard(entryId: string, value: TargetCardValue) {
+    const raisedAlarm = !this._raisesNoAlarm();
+    this._cards = { ...this._cards, [entryId]: value };
+    this._clearError(`card:${entryId}`);
+    this._clearError('targets');
+    // Re-arm the confirmation: dropping the last alarm is exactly the
+    // change worth double-checking.
+    if (raisedAlarm && this._raisesNoAlarm()) this._confirmNotificationOnly = false;
   }
 
   private _toggleSensor(entityId: string) {
@@ -722,26 +801,6 @@ export class ActionEditor extends LitElement {
         composed: true,
       }),
     );
-  }
-
-  // Single-select replacement for the old toggle. Stays on the
-  // `_selectedAlarms: string[]` shape (length 0 or 1) so the save
-  // payload still matches the existing `alarm_entity_ids: string[]`
-  // schema — no backend migration needed.
-  private _selectAlarm(entityId: string) {
-    this._selectedAlarms = [entityId];
-    this._clearError('alarms');
-  }
-
-  // Notification-only mode — clears the alarm selection. Saves with
-  // alarm_entity_ids=[] so _execute_action skips switch.turn_on and just
-  // fires the abode_security.action_triggered event.
-  private _clearAlarmSelection() {
-    this._selectedAlarms = [];
-    // Re-arm the confirmation: switching back to notification-only after
-    // having picked an alarm is exactly the change worth double-checking.
-    this._confirmNotificationOnly = false;
-    this._clearError('alarms');
   }
 
   // Category keys are open-ended (HA `device_class`), so these helpers work
@@ -806,16 +865,47 @@ export class ActionEditor extends LitElement {
     if (!this._name.trim()) {
       this._errors = { ...this._errors, name: 'Name is required' };
     }
-    if (this._modes.length === 0) {
-      this._errors = { ...this._errors, modes: 'Select at least one mode' };
-    }
     if (this._selectedSensors.length === 0) {
       this._errors = { ...this._errors, sensors: 'Select at least one sensor' };
     }
-    // Alarm is intentionally optional: an empty selection means
-    // "notification-only" — the trigger event fires without arming any switch.
+    const checked = this.accounts.filter((a) => this._cards[a.config_entry_id]?.checked);
+    if (this.accounts.length === 0) {
+      this._errors = { ...this._errors, targets: 'No Abode account is loaded' };
+    } else if (checked.length === 0) {
+      this._errors = { ...this._errors, targets: 'Select at least one panel to trigger' };
+    }
+    const kept = this._keptTargets();
+    for (const account of checked) {
+      const id = account.config_entry_id;
+      const card = this._cards[id];
+      if (card.modes.length === 0) {
+        this._errors = {
+          ...this._errors,
+          [`card:${id}`]: `Pick at least one mode for ${account.title}`,
+        };
+      } else if (kept.some((t) => t.config_entry_id === id && t.alarm_type === card.alarm)) {
+        // The backend refuses two targets with the same (account, alarm).
+        const alarm = card.alarm ? ALARM_LABELS[card.alarm] : 'Event only';
+        this._errors = {
+          ...this._errors,
+          [`card:${id}`]: `${account.title} already triggers ${alarm}; pick another alarm`,
+        };
+      }
+    }
+    if (!this._errors.targets && this._buildTargets().length > MAX_TARGETS) {
+      this._errors = {
+        ...this._errors,
+        targets: `An action can trigger at most ${MAX_TARGETS} targets`,
+      };
+    }
+    // An alarm is optional on every target: Event only fires the trigger
+    // event without arming any switch.
 
     return Object.keys(this._errors).length === 0;
+  }
+
+  private _raisesNoAlarm(): boolean {
+    return this._buildTargets().every((t) => t.alarm_type === null);
   }
 
   private async _handleSave() {
@@ -829,7 +919,7 @@ export class ActionEditor extends LitElement {
     // Notification-only is a legitimate configuration, but it must be a
     // deliberate one: confirm before the first save, then remember the
     // acknowledgement for this editing session.
-    if (this._selectedAlarms.length === 0 && !this._confirmNotificationOnly) {
+    if (this._raisesNoAlarm() && !this._confirmNotificationOnly) {
       this._confirmNotificationOnly = true;
       return;
     }
@@ -838,10 +928,9 @@ export class ActionEditor extends LitElement {
     try {
       const data = {
         name: this._name.trim(),
-        modes: this._modes,
         delay_seconds: this._delaySeconds,
         sensor_entity_ids: this._selectedSensors,
-        alarm_entity_ids: this._selectedAlarms,
+        targets: this._buildTargets(),
       };
 
       if (this.action) {
@@ -917,25 +1006,6 @@ export class ActionEditor extends LitElement {
       </div>
 
       <div class="form-group">
-        <label>Modes (at least one required)</label>
-        <div class="checkbox-group">
-          ${MODES.map(
-            (mode) => html`
-              <label>
-                <input
-                  type="checkbox"
-                  .checked=${this._modes.includes(mode)}
-                  @change=${() => this._toggleMode(mode)}
-                />
-                ${mode.charAt(0).toUpperCase() + mode.slice(1)}
-              </label>
-            `,
-          )}
-        </div>
-        ${this._errors.modes ? html`<span class="error-text">${this._errors.modes}</span>` : ''}
-      </div>
-
-      <div class="form-group">
         <label>Delay before triggering</label>
         <div class="delay-control">
           <input
@@ -952,15 +1022,14 @@ export class ActionEditor extends LitElement {
       </div>
 
       <div class="form-group">
-        <label>Sensors (at least one required)</label>
+        <label>1. Sensors (any account or integration, at least one)</label>
         ${this._renderSensorSelection()}
         ${this._errors.sensors ? html`<span class="error-text">${this._errors.sensors}</span>` : ''}
       </div>
 
       <div class="form-group">
-        <label>Alarm to trigger (optional)</label>
-        ${this._renderAlarmSelection()}
-        ${this._errors.alarms ? html`<span class="error-text">${this._errors.alarms}</span>` : ''}
+        <label>2. Panels to trigger</label>
+        ${this._renderTargets()}
       </div>
 
       ${this._errors.form
@@ -970,7 +1039,7 @@ export class ActionEditor extends LitElement {
   }
 
   private _renderFooter() {
-    const needsConfirm = this._confirmNotificationOnly && this._selectedAlarms.length === 0;
+    const needsConfirm = this._confirmNotificationOnly && this._raisesNoAlarm();
     return html`
       ${needsConfirm
         ? html`
@@ -1175,7 +1244,10 @@ export class ActionEditor extends LitElement {
             .checked=${this._selectedSensors.includes(sensor.entity_id)}
             @change=${() => this._toggleSensor(sensor.entity_id)}
           />
-          <span class="entity-name">${sensor.name}</span>
+          <span class="entity-label">
+            <span class="entity-name">${sensor.name}</span>
+            ${sensor.source ? html`<span class="source-tag">${sensor.source}</span>` : nothing}
+          </span>
           <!-- Area column always rendered (even when empty) so the
                state-pill column lines up across rows that do and don't
                have an area assigned. Empty cells get aria-hidden="true"
@@ -1207,54 +1279,41 @@ export class ActionEditor extends LitElement {
     `;
   }
 
-  private _renderAlarmSelection() {
-    if (this._alarms.length === 0) {
-      return html`<div class="loading">No alarms available</div>`;
-    }
-
-    // Strip the redundant "Abode Alarm" prefix HA produces from device-scoped
-    // friendly_names ("Abode Alarm CO Alarm" → "CO Alarm") and sort by the
-    // resulting display label (#120). `entity_id` is left untouched so save
-    // payloads are unaffected.
-    const displayAlarms = this._alarms
-      .map((alarm) => ({
-        entity_id: alarm.entity_id,
-        label: alarm.name.replace(/^Abode Alarm\s+/i, ''),
-      }))
-      .sort((a, b) => a.label.localeCompare(b.label));
-
-    // Radios sharing the same `name` get native single-select
-    // behaviour from the browser — selecting one auto-deselects the
-    // others, so we don't need to track "previous selection" in JS.
-    // The name is local to this shadow root so it won't collide with
-    // anything in the host document.
+  private _renderTargets() {
+    const kept = this._keptTargets();
+    const loaded = new Set(this.accounts.map((a) => a.config_entry_id));
+    const unavailable = kept.filter((t) => !loaded.has(t.config_entry_id));
     return html`
-      <div class="alarm-list" role="radiogroup" aria-label="Alarm to trigger">
-        <label>
-          <input
-            type="radio"
-            name="abode-action-alarm"
-            value=""
-            .checked=${this._selectedAlarms.length === 0}
-            @change=${() => this._clearAlarmSelection()}
-          />
-          None (notification only)
-        </label>
-        ${displayAlarms.map(
-          (alarm) => html`
-            <label>
-              <input
-                type="radio"
-                name="abode-action-alarm"
-                value=${alarm.entity_id}
-                .checked=${this._selectedAlarms.includes(alarm.entity_id)}
-                @change=${() => this._selectAlarm(alarm.entity_id)}
-              />
-              ${alarm.label}
-            </label>
-          `,
-        )}
+      ${unavailable.length > 0
+        ? html`
+            <ul class="unavailable-targets" aria-label="Targets on accounts that aren't loaded">
+              ${unavailable.map((t) => html`<li>Unavailable account · ${targetSummary(t)}</li>`)}
+            </ul>
+          `
+        : nothing}
+      <div class="target-cards">
+        ${this.accounts.map((account) => {
+          const id = account.config_entry_id;
+          return html`
+            <abode-target-card
+              .account=${account}
+              .value=${this._cards[id]}
+              .extras=${kept.filter((t) => t.config_entry_id === id)}
+              .error=${this._errors[`card:${id}`] ?? null}
+              @change=${(e: CustomEvent<TargetCardValue>) => this._updateCard(id, e.detail)}
+            ></abode-target-card>
+          `;
+        })}
       </div>
+      ${this.accounts.length > 1
+        ? html`<p class="hint">
+            Each panel is checked on its own: if one panel's mode doesn't match, only that panel is
+            skipped.
+          </p>`
+        : nothing}
+      ${this._errors.targets
+        ? html`<span class="error-text" role="alert">${this._errors.targets}</span>`
+        : nothing}
     `;
   }
 }

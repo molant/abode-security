@@ -21,6 +21,10 @@ from .const import (
 
 if TYPE_CHECKING:
     from .abode.client import Client as AbodeClient
+    from .scheduling.clock import HAClock
+    from .scheduling.manager import ScheduleManager
+    from .scheduling.mode_changer import HAModeChanger
+    from .scheduling.scheduler import HAScheduleClock
 
 # Configuration Presets
 POLLING_PRESETS = {
@@ -191,6 +195,10 @@ class AbodeSystem:
     test_mode_supported: bool = field(default=True, init=False)
     cms_settings_supported: bool = field(default=True, init=False)
     cms_settings_cache: dict = field(default_factory=dict, init=False)
+    schedule_manager: ScheduleManager | None = None
+    mode_changer: HAModeChanger | None = None
+    clock: HAClock | None = None
+    schedule_clock: HAScheduleClock | None = None
 
     def __post_init__(self) -> None:
         """Initialize smart polling and event filter after dataclass init."""
@@ -198,6 +206,17 @@ class AbodeSystem:
         self.event_filter = EventFilter(
             self.event_filter_types if self.event_filter_types else None
         )
+
+    @property
+    def panel_mac(self) -> str:
+        """Return the panel MAC that prefixes this account's ids.
+
+        No fallback id: `area_1` and the username repeat across accounts.
+        """
+        alarm = self.abode.get_alarm()
+        if alarm is None:
+            raise RuntimeError("Abode alarm not loaded; panel MAC unknown")
+        return cast(str, alarm.uuid)
 
     @property
     def cms_cache_args(self) -> dict[str, Any]:

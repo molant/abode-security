@@ -1,12 +1,14 @@
 import asyncio
 import json
 import logging
+from dataclasses import dataclass, field
+from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
 
 import socketio
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from socketio.asyncio_manager import AsyncManager as _AsyncManager
 
@@ -82,14 +84,8 @@ def load_fixture(name: str) -> Any:
     raise FileNotFoundError(f"Fixture not found: {name}.json")
 
 
-# In-memory state (reset between test runs)
-state = {
-    "session_token": None,
-    "oauth_token": None,
-    "panel_mode": "standby",
-    "devices": [],
-    "timeline": [],
-    "cms_settings": {
+def _default_cms_settings() -> dict[str, bool]:
+    return {
         "testModeActive": False,
         "monitoringActive": True,
         "sendMedia": True,
@@ -97,32 +93,137 @@ state = {
         "dispatchPolice": True,
         "dispatchFire": True,
         "dispatchMedical": True,
-    },
-}
+    }
 
-# Initialize devices from fixture on startup
-try:
-    devices_data = load_fixture("devices")
-    state["devices"] = devices_data if isinstance(devices_data, list) else []
-    log.info(f"Loaded {len(state['devices'])} devices from fixture")
-except FileNotFoundError:
-    log.warning("devices.json fixture not found, using empty device list")
-    state["devices"] = []
+
+def _load_devices(name: str) -> list[dict[str, Any]]:
+    try:
+        devices_data = load_fixture(name)
+    except FileNotFoundError:
+        log.warning(f"{name}.json fixture not found, using empty device list")
+        return []
+    return devices_data if isinstance(devices_data, list) else []
+
+
+@dataclass
+class AccountState:
+    """One mock Abode login, with its own panel, devices and Socket.IO clients.
+
+    `api_key` and `session_cookie` are fixed per account rather than issued
+    per login, so a client still holding them after a logout or a server
+    reset resolves to the same account.
+    """
+
+    username: str
+    password: str
+    login_fixture: str
+    panel_fixture: str
+    devices_fixture: str
+    claims_fixture: str
+    session_cookie: str
+    api_key: str = field(init=False)
+    session_token: str | None = None
+    oauth_token: str | None = None
+    panel_mode: str = "standby"
+    devices: list[dict[str, Any]] = field(default_factory=list)
+    timeline: list[dict[str, Any]] = field(default_factory=list)
+    cms_settings: dict[str, bool] = field(default_factory=_default_cms_settings)
+    sids: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.api_key = load_fixture(self.login_fixture)["token"]
+        self.reset()
+
+    def reset(self) -> None:
+        self.session_token = None
+        self.oauth_token = None
+        self.panel_mode = "standby"
+        self.timeline = []
+        self.cms_settings = _default_cms_settings()
+        self.devices = _load_devices(self.devices_fixture)
+
+
+DEFAULT_USERNAME = "test@example.com"
+
+# Account 2 reuses account 1's device ids (SR:PIR, ZB:*) with its own uuids
+# and panel MAC, reproducing the cross-account id collision of #325.
+accounts: dict[str, AccountState] = {
+    account.username: account
+    for account in (
+        AccountState(
+            username=DEFAULT_USERNAME,
+            password="testpassword",
+            login_fixture="login",
+            panel_fixture="panel",
+            devices_fixture="devices",
+            claims_fixture="oauth_claims",
+            session_cookie="mock-session-token-12345",
+        ),
+        AccountState(
+            username="test2@example.com",
+            password="testpassword2",
+            login_fixture="login_account2",
+            panel_fixture="panel_account2",
+            devices_fixture="devices_account2",
+            claims_fixture="oauth_claims_account2",
+            session_cookie="mock-session-token-account2",
+        ),
+    )
+}
+for _account in accounts.values():
+    log.info(f"Loaded {len(_account.devices)} devices for {_account.username}")
+
+
+def _account_for_session(session: str | None) -> AccountState:
+    """Account owning a SESSION cookie value; account 1 when unrecognised."""
+    for account in accounts.values():
+        if session is not None and account.session_cookie == session:
+            return account
+    return accounts[DEFAULT_USERNAME]
+
+
+def account_from_api_key(request: Request) -> AccountState:
+    """Resolve the account from the ABODE-API-KEY header.
+
+    A missing header means account 1: test helpers (test_socketio_push.py,
+    the E2E mock-api.ts) call the mock without one.
+    """
+    api_key = request.headers.get("ABODE-API-KEY")
+    if api_key is None:
+        return accounts[DEFAULT_USERNAME]
+    for account in accounts.values():
+        if account.api_key == api_key:
+            return account
+    raise HTTPException(status_code=401, detail="Invalid session")
+
+
+def account_from_username(username: str = DEFAULT_USERNAME) -> AccountState:
+    """Resolve the `username` query parameter of the /api/test/* hooks."""
+    account = accounts.get(username)
+    if account is None:
+        raise HTTPException(status_code=404, detail=f"Unknown account: {username}")
+    return account
 
 
 # ===== Socket.IO Event Handlers =====
 
 
 @sio.event
-async def connect(sid, _environ):
-    """Handle client connection."""
-    log.info(f"Socket.IO client connected: {sid}")
+async def connect(sid, environ):
+    """Handle client connection, binding the sid to its SESSION's account."""
+    cookie = SimpleCookie(environ.get("HTTP_COOKIE", ""))
+    session = cookie["SESSION"].value if "SESSION" in cookie else None
+    account = _account_for_session(session)
+    account.sids.add(sid)
+    log.info(f"Socket.IO client connected: {sid} ({account.username})")
     return True
 
 
 @sio.event
 async def disconnect(sid):
     """Handle client disconnection."""
+    for account in accounts.values():
+        account.sids.discard(sid)
     log.info(f"Socket.IO client disconnected: {sid}")
 
 
@@ -139,16 +240,21 @@ async def subscribe(sid, data):
     return {"status": "subscribed"}
 
 
-async def emit_state_change(event_type: str, data: dict):
+async def emit_state_change(account: AccountState, event_type: str, data: Any = None):
     """
-    Emit state change event to all connected clients.
+    Emit a Socket.IO event to the given account's connected clients only.
 
     Args:
+        account: Account whose clients receive the event
         event_type: Type of event (e.g., 'com.goabode.states')
-        data: Event data
+        data: Event data; None emits a frame without a body
     """
-    log.info(f"Emitting Socket.IO event: {event_type} - {data}")
-    await sio.emit(event_type, data)
+    log.info(f"Emitting Socket.IO event to {account.username}: {event_type} - {data}")
+    for sid in list(account.sids):
+        if data is None:
+            await sio.emit(event_type, room=sid)
+        else:
+            await sio.emit(event_type, data, room=sid)
 
 
 # ===== Authentication Endpoints =====
@@ -159,48 +265,48 @@ async def login(request: Request):
     """
     Login endpoint - validates credentials and returns session token.
 
-    Test credentials:
-    - username: test@example.com
-    - password: testpassword
+    Test credentials: see `accounts` (test@example.com / testpassword,
+    test2@example.com / testpassword2).
     """
     body = await request.json()
 
-    if body.get("id") == "test@example.com" and body.get("password") == "testpassword":
-        login_data = load_fixture("login")
+    account = accounts.get(body.get("id"))
+    if account is not None and body.get("password") == account.password:
+        login_data = load_fixture(account.login_fixture)
 
-        # Store session for this mock instance
-        state["session_token"] = "mock-session-token-12345"
+        account.session_token = account.session_cookie
 
         # Return login response with session cookie
         response = JSONResponse(login_data)
         response.set_cookie(
             key="SESSION",
-            value=state["session_token"],
+            value=account.session_cookie,
             httponly=True,
             secure=False,  # For local dev
         )
-        log.info("User logged in successfully")
+        log.info(f"User {account.username} logged in successfully")
         return response
 
     raise HTTPException(status_code=401, detail="Invalid credentials")
 
 
 @app.get("/api/auth2/claims")
-async def oauth_claims():
+async def oauth_claims(request: Request):
     """
-    OAuth token endpoint - returns Bearer token for API requests.
+    OAuth token endpoint - returns the SESSION cookie's account's Bearer token.
     """
-    oauth_data = load_fixture("oauth_claims")
-    state["oauth_token"] = oauth_data.get("access_token")
+    account = _account_for_session(request.cookies.get("SESSION"))
+    oauth_data = load_fixture(account.claims_fixture)
+    account.oauth_token = oauth_data.get("access_token")
     return oauth_data
 
 
 @app.post("/api/v1/logout")
-async def logout():
+async def logout(account: AccountState = Depends(account_from_api_key)):
     """Logout and clear session."""
-    state["session_token"] = None
-    state["oauth_token"] = None
-    log.info("User logged out")
+    account.session_token = None
+    account.oauth_token = None
+    log.info(f"User {account.username} logged out")
     return {"success": True}
 
 
@@ -208,28 +314,31 @@ async def logout():
 
 
 @app.get("/api/v1/panel")
-async def get_panel():
+async def get_panel(account: AccountState = Depends(account_from_api_key)):
     """
     Get panel status including current alarm mode.
     """
-    panel_data = load_fixture("panel")
+    panel_data = load_fixture(account.panel_fixture)
 
     # Update with current state
-    panel_data["mode"]["area_1"] = state["panel_mode"]
+    panel_data["mode"]["area_1"] = account.panel_mode
 
     return panel_data
 
 
 @app.put("/api/v1/panel/mode/{area}/{mode}")
-async def set_panel_mode(area: str, mode: str):
+async def set_panel_mode(
+    area: str, mode: str, account: AccountState = Depends(account_from_api_key)
+):
     """
     Set alarm panel mode.
 
     Valid modes: standby, home, away
-    Valid areas: area_1, area_2
+    Valid areas: 1, 2 (what the client sends), and area_1, area_2
+    (what the E2E helper sends)
     """
     valid_modes = ["standby", "home", "away"]
-    valid_areas = ["area_1", "area_2"]
+    valid_areas = ["1", "2", "area_1", "area_2"]
 
     if area not in valid_areas:
         raise HTTPException(
@@ -243,11 +352,12 @@ async def set_panel_mode(area: str, mode: str):
             detail=f"Invalid mode. Must be one of: {', '.join(valid_modes)}",
         )
 
-    state["panel_mode"] = mode
-    log.info(f"Panel mode changed to {mode} for {area}")
+    account.panel_mode = mode
+    log.info(f"Panel mode changed to {mode} for {area} ({account.username})")
 
     # Emit Socket.IO event for panel mode change
     await emit_state_change(
+        account,
         "com.goabode.states",
         {
             "id": "alarm1",
@@ -275,7 +385,9 @@ TRIGGERABLE_ALARM_TYPES = {"PANIC", "SILENT_PANIC", "MEDICAL"}
 
 
 @app.post("/integrations/v1/panel/alarm")
-async def trigger_alarm(request: Request):
+async def trigger_alarm(
+    request: Request, account: AccountState = Depends(account_from_api_key)
+):
     """
     Trigger manual alarm.
 
@@ -297,17 +409,17 @@ async def trigger_alarm(request: Request):
         )
 
     # Add to timeline
-    state["timeline"].insert(
+    account.timeline.insert(
         0,
         {
-            "id": f"timeline_{len(state['timeline']) + 1}",
+            "id": f"timeline_{len(account.timeline) + 1}",
             "event_type": "Alarm",
             "event_name": f"Manual {alarm_type} Alarm",
             "is_alarm": "1",
         },
     )
 
-    log.info(f"Manual {alarm_type} alarm triggered")
+    log.info(f"Manual {alarm_type} alarm triggered ({account.username})")
 
     # Return format expected by alarm.py:117
     return {
@@ -321,19 +433,21 @@ async def trigger_alarm(request: Request):
 
 
 @app.get("/api/v1/devices")
-async def get_devices():
+async def get_devices(account: AccountState = Depends(account_from_api_key)):
     """
     Get all devices.
     """
-    return state["devices"]
+    return account.devices
 
 
 @app.get("/api/v1/devices/{device_id}")
-async def get_device(device_id: str):
+async def get_device(
+    device_id: str, account: AccountState = Depends(account_from_api_key)
+):
     """
     Get specific device by ID.
     """
-    device = next((d for d in state["devices"] if d.get("id") == device_id), None)
+    device = next((d for d in account.devices if d.get("id") == device_id), None)
 
     if not device:
         raise HTTPException(status_code=404, detail="Device not found")
@@ -342,20 +456,24 @@ async def get_device(device_id: str):
 
 
 @app.put("/api/v1/devices/{device_id}")
-async def update_device(device_id: str, request: Request):
+async def update_device(
+    device_id: str,
+    request: Request,
+    account: AccountState = Depends(account_from_api_key),
+):
     """
     Update device status (e.g., turn on/off light, lock/unlock door).
     """
     body = await request.json()
 
     # Find and update device
-    for device in state["devices"]:
+    for device in account.devices:
         if device.get("id") == device_id:
             device.update(body)
-            log.info(f"Device {device_id} updated")
+            log.info(f"Device {device_id} updated ({account.username})")
 
             # Emit Socket.IO event for device update
-            await emit_state_change("com.goabode.states", device)
+            await emit_state_change(account, "com.goabode.states", device)
 
             return device
 
@@ -366,53 +484,60 @@ async def update_device(device_id: str, request: Request):
 
 
 @app.get("/api/v1/timeline")
-async def get_timeline(size: int = 10):
+async def get_timeline(
+    size: int = 10, account: AccountState = Depends(account_from_api_key)
+):
     """
     Get recent timeline events.
     """
-    return state["timeline"][:size]
+    return account.timeline[:size]
 
 
 # ===== CMS Settings Endpoints =====
 
 
 @app.get("/integrations/v1/cms/settings")
-async def get_cms_settings():
+async def get_cms_settings(account: AccountState = Depends(account_from_api_key)):
     """
     Get Central Monitoring Service settings.
     """
-    return state["cms_settings"]
+    return account.cms_settings
 
 
 @app.post("/integrations/v1/cms/settings")
-async def update_cms_settings(request: Request):
+async def update_cms_settings(
+    request: Request, account: AccountState = Depends(account_from_api_key)
+):
     """
     Update CMS settings.
     """
     body = await request.json()
-    state["cms_settings"].update(body)
-    log.info(f"CMS settings updated: {body}")
-    return state["cms_settings"]
+    account.cms_settings.update(body)
+    log.info(f"CMS settings updated ({account.username}): {body}")
+    return account.cms_settings
 
 
 @app.get("/integrations/v1/security-panel")
-async def get_security_panel():
+async def get_security_panel(account: AccountState = Depends(account_from_api_key)):
     """
     Get enhanced panel info with CMS settings.
     """
-    panel_data = load_fixture("panel")
-    panel_data["mode"]["area_1"] = state["panel_mode"]
-    panel_data["attributes"] = {"cms": state["cms_settings"]}
+    panel_data = load_fixture(account.panel_fixture)
+    panel_data["mode"]["area_1"] = account.panel_mode
+    panel_data["attributes"] = {"cms": account.cms_settings}
     return panel_data
 
 
 # ===== Automation Endpoints =====
 
 
-@app.get("/integrations/v1/automations/")
+@app.get("/integrations/v1/automations/", dependencies=[Depends(account_from_api_key)])
 async def get_automations():
     """
     Get all automations.
+
+    Both accounts share `automation.json`; resolving the account only
+    rejects an unknown API key, like every other Abode endpoint.
 
     `automation.json` is already a JSON array of automations, so we return
     it directly. Wrapping it in another list would produce ``[[...]]``,
@@ -431,46 +556,28 @@ async def get_automations():
 @app.post("/api/test/reset")
 async def reset_state():
     """
-    Reset server state to defaults.
+    Reset every account's state to defaults.
 
     Use this between tests to ensure clean state.
     """
-    state["session_token"] = None
-    state["oauth_token"] = None
-    state["panel_mode"] = "standby"
-    state["timeline"] = []
-    state["cms_settings"] = {
-        "testModeActive": False,
-        "monitoringActive": True,
-        "sendMedia": True,
-        "dispatchWithoutVerification": False,
-        "dispatchPolice": True,
-        "dispatchFire": True,
-        "dispatchMedical": True,
-    }
-
-    # Reload devices from fixture
-    try:
-        devices_data = load_fixture("devices")
-        state["devices"] = devices_data if isinstance(devices_data, list) else []
-    except FileNotFoundError:
-        log.warning("devices.json fixture not found during reset")
-        state["devices"] = []
+    for account in accounts.values():
+        account.reset()
 
     log.info("State reset to defaults")
     return {"status": "reset", "message": "State reset to defaults"}
 
 
 @app.get("/api/test/state")
-async def get_state():
+async def get_state(account: AccountState = Depends(account_from_username)):
     """
-    Get current mock server state (for debugging).
+    Get one account's mock server state (`?username=`, default account 1).
     """
     return {
-        "has_session": state["session_token"] is not None,
-        "panel_mode": state["panel_mode"],
-        "device_count": len(state["devices"]),
-        "timeline_count": len(state["timeline"]),
+        "has_session": account.session_token is not None,
+        "panel_mode": account.panel_mode,
+        "device_count": len(account.devices),
+        "timeline_count": len(account.timeline),
+        "test_mode_active": account.cms_settings["testModeActive"],
     }
 
 
@@ -496,8 +603,12 @@ async def disconnect_all():
 
 
 @app.post("/api/test/emit")
-async def emit_event(request: Request):
-    """Broadcast an arbitrary Socket.IO frame to all connected clients.
+async def emit_event(
+    request: Request, account: AccountState = Depends(account_from_username)
+):
+    """Send an arbitrary Socket.IO frame to one account's connected clients.
+
+    `?username=` picks the account, default account 1.
 
     Tests use this to exercise EventController's push-event handlers
     (com.goabode.device.update, com.goabode.gateway.mode,
@@ -527,11 +638,7 @@ async def emit_event(request: Request):
             status_code=400, detail="'event' must be a non-empty string"
         )
 
-    data = body.get("data")
-    if data is None:
-        await sio.emit(event)
-    else:
-        await sio.emit(event, data)
+    await emit_state_change(account, event, body.get("data"))
     log.info(f"Test-emitted Socket.IO event: {event}")
     return {"status": "emitted", "event": event}
 

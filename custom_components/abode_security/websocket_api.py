@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import probatio as vol
 from homeassistant.components import websocket_api
@@ -13,7 +13,9 @@ from homeassistant.components.websocket_api.decorators import (
     require_admin,
     websocket_command,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_USERNAME
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
@@ -24,10 +26,19 @@ from .action_manager import (
     MAX_NAME_LENGTH,
     VALID_MODES,
 )
-from .const import CONF_DEBUG_LOGGING, DOMAIN, TRIGGERABLE_ALARM_TYPES
-from .helpers import MANUAL_ALARM_UNIQUE_ID_MARKER, find_abode_alarm_panel
+from .config_store import MAX_SNAPSHOT_RETENTION_DAYS, MIN_SNAPSHOT_RETENTION_DAYS
+from .const import CONF_DEBUG_LOGGING, DOMAIN, MAX_TARGETS, TRIGGERABLE_ALARM_TYPES
+from .helpers import (
+    ENTRY_ID,
+    alarm_switch_entity_id,
+    alarm_type_from_unique_id,
+    find_abode_alarm_panel,
+    loaded_abode_entries,
+    resolve_ws_entry,
+)
 from .scheduling.mode_changer import ModeChangeFailed, ModeChanger
 from .scheduling.models import ChangeSource
+from .shared_runtime import DATA_SHARED
 from .websocket_schedules import (
     websocket_schedules_create,
     websocket_schedules_delete,
@@ -43,7 +54,23 @@ from .websocket_schedules import (
 # deployment has well under 20 binary sensors and a handful of alarm switches);
 # raise them if a real user genuinely hits the ceiling.
 _MAX_SENSOR_ENTITY_IDS = 64
-_MAX_ALARM_ENTITY_IDS = 16
+
+# Shape only; ActionManager rejects duplicate (account, alarm type) pairs and
+# alarms that do not resolve, as `validation_error`.
+_TARGETS_SCHEMA = vol.All(
+    [
+        {
+            vol.Required("config_entry_id"): vol.All(str, vol.Length(min=1)),
+            vol.Required("alarm_type"): vol.Any(
+                None, vol.In(sorted(TRIGGERABLE_ALARM_TYPES))
+            ),
+            vol.Required("modes"): vol.All(
+                [vol.In(VALID_MODES)], vol.Length(min=1, max=len(VALID_MODES))
+            ),
+        }
+    ],
+    vol.Length(min=1, max=MAX_TARGETS),
+)
 
 # Curated mapping from camera-style `translation_key`s (UniFi Protect, Reolink,
 # and similar) to a stable "semantic category" used by the picker. Entities in
@@ -214,6 +241,9 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
         dynamically by `find_abode_alarm_panel`), so gating here would
         be security theater. The two counts are counts only, not the
         actions themselves (those go through the gated `actions/*`).
+      - `accounts/list` returns each account's `config_entry_id`, title,
+        panel entity_id and loaded flag. Its `username` (the Abode login
+        email) is `None` for non-admins.
       - `config/get` (currently just `debounce_seconds`). If you add a
         sensitive field to `ConfigStore`, either gate `config/get` or
         split the schema — don't quietly widen what non-admins can
@@ -232,6 +262,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_actions_toggle)
     websocket_api.async_register_command(hass, websocket_actions_test)
     # Entity query endpoints
+    websocket_api.async_register_command(hass, websocket_accounts_list)
     websocket_api.async_register_command(hass, websocket_modes_list)
     websocket_api.async_register_command(hass, websocket_modes_set)
     websocket_api.async_register_command(hass, websocket_entities_sensors)
@@ -249,21 +280,28 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
 
 
 def _get_action_manager(hass: HomeAssistant) -> ActionManager | None:
-    """Get the ActionManager from hass.data."""
-    return cast("ActionManager | None", hass.data.get(DOMAIN, {}).get("action_manager"))
+    """Get the shared ActionManager, or None when no entry is set up."""
+    shared = hass.data.get(DATA_SHARED)
+    return shared.action_manager if shared else None
 
 
 def _get_trigger_coordinator(hass: HomeAssistant) -> ActionTriggerCoordinator | None:
-    """Get the ActionTriggerCoordinator from hass.data."""
-    return cast(
-        "ActionTriggerCoordinator | None",
-        hass.data.get(DOMAIN, {}).get("action_trigger"),
-    )
+    """Get the shared ActionTriggerCoordinator, or None when no entry is set up."""
+    shared = hass.data.get(DATA_SHARED)
+    return shared.trigger if shared else None
 
 
-def _get_mode_changer(hass: HomeAssistant) -> ModeChanger | None:
-    """Get the ModeChanger from hass.data."""
-    return cast("ModeChanger | None", hass.data.get(DOMAIN, {}).get("mode_changer"))
+def _get_mode_changer(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> ModeChanger | None:
+    """Return the addressed account's ModeChanger, else send the error."""
+    entry = resolve_ws_entry(hass, connection, msg)
+    if entry is None:
+        return None
+    mode_changer: ModeChanger | None = entry.runtime_data.mode_changer
+    if mode_changer is None:
+        connection.send_error(msg["id"], "not_ready", "Mode changer not initialized")
+    return mode_changer
 
 
 # --- Action CRUD Endpoints ---
@@ -331,20 +369,11 @@ async def websocket_actions_get(
         # ActionManager._validate_action so the WS error code stays
         # `validation_error` rather than `invalid_format` (#102).
         vol.Required("name"): vol.All(str, vol.Length(max=MAX_NAME_LENGTH)),
-        vol.Required("modes"): vol.All(
-            [vol.In(VALID_MODES)],
-            vol.Length(min=1, max=len(VALID_MODES)),
-        ),
         vol.Required("sensor_entity_ids"): vol.All(
             [cv.entity_id],
             vol.Length(min=1, max=_MAX_SENSOR_ENTITY_IDS),
         ),
-        # Empty alarm_entity_ids is allowed: notification-only actions fire the
-        # event without arming any switch.
-        vol.Required("alarm_entity_ids"): vol.All(
-            [cv.entity_id],
-            vol.Length(min=0, max=_MAX_ALARM_ENTITY_IDS),
-        ),
+        vol.Required("targets"): _TARGETS_SCHEMA,
         vol.Optional("delay_seconds", default=0): vol.All(
             _non_bool_int, vol.Range(min=0, max=MAX_DELAY_SECONDS)
         ),
@@ -367,9 +396,8 @@ async def websocket_actions_create(
     try:
         action = await action_manager.async_create(
             name=msg["name"],
-            modes=msg["modes"],
             sensor_entity_ids=msg["sensor_entity_ids"],
-            alarm_entity_ids=msg["alarm_entity_ids"],
+            targets=msg["targets"],
             delay_seconds=msg.get("delay_seconds", 0),
             enabled=msg.get("enabled", True),
         )
@@ -387,18 +415,11 @@ async def websocket_actions_create(
         # is checked at the manager level so the error code is
         # `validation_error` (#102).
         vol.Optional("name"): vol.All(str, vol.Length(max=MAX_NAME_LENGTH)),
-        vol.Optional("modes"): vol.All(
-            [vol.In(VALID_MODES)],
-            vol.Length(min=1, max=len(VALID_MODES)),
-        ),
         vol.Optional("sensor_entity_ids"): vol.All(
             [cv.entity_id],
             vol.Length(min=1, max=_MAX_SENSOR_ENTITY_IDS),
         ),
-        vol.Optional("alarm_entity_ids"): vol.All(
-            [cv.entity_id],
-            vol.Length(min=0, max=_MAX_ALARM_ENTITY_IDS),
-        ),
+        vol.Optional("targets"): _TARGETS_SCHEMA,
         vol.Optional("delay_seconds"): vol.All(
             _non_bool_int, vol.Range(min=0, max=MAX_DELAY_SECONDS)
         ),
@@ -424,9 +445,8 @@ async def websocket_actions_update(
     update_fields = {}
     for field in [
         "name",
-        "modes",
         "sensor_entity_ids",
-        "alarm_entity_ids",
+        "targets",
         "delay_seconds",
         "enabled",
     ]:
@@ -497,7 +517,12 @@ async def websocket_actions_toggle(
         return
 
     action_id = msg["action_id"]
-    action = await action_manager.async_toggle(action_id)
+    try:
+        action = await action_manager.async_toggle(action_id)
+    except ValueError as err:
+        # An action whose accounts were all removed cannot be enabled.
+        connection.send_error(msg["id"], "validation_error", str(err))
+        return
 
     if action is None:
         connection.send_error(msg["id"], "not_found", f"Action {action_id} not found")
@@ -552,7 +577,16 @@ async def websocket_actions_test(
 
     alarms_triggered: list[str] = []
     alarms_failed: dict[str, str] = {}
-    for alarm_entity_id in action.alarm_entity_ids:
+    # Every alarm target fires, whatever its panel's mode.
+    for target in action.targets:
+        if target.alarm_type is None:
+            continue
+        alarm_entity_id = alarm_switch_entity_id(
+            hass, target.config_entry_id, target.alarm_type
+        )
+        if alarm_entity_id is None:
+            alarms_failed[target.label] = "switch_not_found"
+            continue
         failure = await coordinator.async_arm_alarm(alarm_entity_id, action.name)
         if failure is None:
             alarms_triggered.append(alarm_entity_id)
@@ -606,14 +640,45 @@ STATE_TO_MODE = {
     "armed_away": "away",
 }
 
-# `find_abode_alarm_panel` (resolves the panel via entity registry, falling
-# back to entity_id prefix) lives in `helpers` so `action_trigger` can share
-# the same lookup. See helpers.py for the rationale.
+
+@websocket_command(
+    {
+        vol.Required("type"): "abode_security/accounts/list",
+    }
+)
+@callback
+def websocket_accounts_list(
+    hass: HomeAssistant,
+    connection: ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """List every Abode account, loaded or not, sorted by title.
+
+    Login emails go to admins only; everyone else gets ``username: None``.
+    """
+    is_admin = connection.user.is_admin
+    accounts = []
+    entries = sorted(
+        hass.config_entries.async_entries(DOMAIN), key=lambda e: e.title.casefold()
+    )
+    for entry in entries:
+        panel_state = find_abode_alarm_panel(hass, entry.entry_id)
+        accounts.append(
+            {
+                "config_entry_id": entry.entry_id,
+                "title": entry.title,
+                "username": entry.data.get(CONF_USERNAME) if is_admin else None,
+                "panel_entity_id": panel_state.entity_id if panel_state else None,
+                "loaded": entry.state is ConfigEntryState.LOADED,
+            }
+        )
+    connection.send_result(msg["id"], {"accounts": accounts})
 
 
 @websocket_command(
     {
         vol.Required("type"): "abode_security/modes/list",
+        vol.Optional(ENTRY_ID): str,
     }
 )
 @async_response
@@ -625,8 +690,17 @@ async def websocket_modes_list(
     """Handle listing available modes with metadata."""
     action_manager = _get_action_manager(hass)
 
-    # Find the active mode from the abode alarm_control_panel entity, if any.
-    panel_state = find_abode_alarm_panel(hass)
+    # With no id and no loaded account, answer with no panel rather than an
+    # error, as before accounts were addressable; with no account to count
+    # targets for, every count is then zero.
+    panel_state = None
+    entry_id: str | None = None
+    if ENTRY_ID in msg or loaded_abode_entries(hass):
+        entry = resolve_ws_entry(hass, connection, msg)
+        if entry is None:
+            return
+        entry_id = entry.entry_id
+        panel_state = find_abode_alarm_panel(hass, entry_id)
     active_mode = STATE_TO_MODE.get(panel_state.state) if panel_state else None
 
     # Fetch the full action list once, then bucket per mode below.
@@ -642,14 +716,17 @@ async def websocket_modes_list(
             mode_id, {"name": mode_id.title(), "icon": "mdi:help"}
         )
 
-        action_count = sum(
-            1 for action in all_actions if action.enabled and mode_id in action.modes
-        )
-        disabled_action_count = sum(
-            1
+        # Only this account's targets: another account's panel gates its own.
+        in_mode = [
+            action
             for action in all_actions
-            if not action.enabled and mode_id in action.modes
-        )
+            if any(
+                target.config_entry_id == entry_id and mode_id in target.modes
+                for target in action.targets
+            )
+        ]
+        action_count = sum(1 for action in in_mode if action.enabled)
+        disabled_action_count = len(in_mode) - action_count
 
         modes.append(
             {
@@ -679,6 +756,7 @@ async def websocket_modes_list(
 @websocket_command(
     {
         vol.Required("type"): "abode_security/modes/set",
+        vol.Optional(ENTRY_ID): str,
         vol.Required("mode_id"): vol.In(VALID_MODES),
     }
 )
@@ -695,9 +773,8 @@ async def websocket_modes_set(
     can distinguish schedule-initiated changes from user changes via Context.id.
     """
     mode_id = msg["mode_id"]
-    mode_changer = _get_mode_changer(hass)
+    mode_changer = _get_mode_changer(hass, connection, msg)
     if mode_changer is None:
-        connection.send_error(msg["id"], "not_ready", "Mode changer not initialized")
         return
     try:
         await mode_changer.async_set_mode(mode_id, ChangeSource.USER_WS)
@@ -750,6 +827,7 @@ async def websocket_entities_sensors(
 
         area_name: str | None = None
         translation_key: str | None = None
+        source = "other"
         entry = entity_reg.async_get(state.entity_id)
         if entry is not None:
             # Respect entity-registry visibility: skip anything the user
@@ -763,6 +841,13 @@ async def websocket_entities_sensors(
             # firing.
             if entry.hidden_by is not None:
                 continue
+            source = entry.platform
+            if entry.platform == DOMAIN and entry.config_entry_id is not None:
+                config_entry = hass.config_entries.async_get_entry(
+                    entry.config_entry_id
+                )
+                if config_entry is not None:
+                    source = config_entry.title
             translation_key = entry.translation_key
             area_id = entry.area_id
             if area_id is None and entry.device_id is not None:
@@ -787,6 +872,7 @@ async def websocket_entities_sensors(
             "name": friendly_name,
             "state": state.state,
             "area": area_name,
+            "source": source,
         }
 
         if category not in sensors_by_class:
@@ -810,7 +896,7 @@ async def websocket_entities_sensors(
 
 # Display labels for the alarm types Abode will actually let us trigger.
 # Keyed by the lowercased type embedded in the switch's unique_id
-# (see AbodeManualAlarmSwitch.__init__: "{alarm.id}-manual-alarm-{type}").
+# (see AbodeManualAlarmSwitch.__init__: "{panel_mac}-manual-alarm-{type}").
 # Labels only — membership is decided by `const.TRIGGERABLE_ALARM_TYPES`, which
 # is also what `ActionManager` accepts on write. Re-declaring the set here
 # would let the picker and the validator drift: a fourth triggerable type
@@ -866,13 +952,17 @@ async def websocket_entities_alarms(
         # that list is for display rather than for arming something.)
         if entry.disabled_by is not None:
             continue
-        unique_id = entry.unique_id or ""
-        marker_at = unique_id.find(MANUAL_ALARM_UNIQUE_ID_MARKER)
-        if marker_at == -1:
+        upper_type = alarm_type_from_unique_id(entry.unique_id)
+        if upper_type is None or upper_type not in TRIGGERABLE_ALARM_TYPES:
             continue
-
-        alarm_type = unique_id[marker_at + len(MANUAL_ALARM_UNIQUE_ID_MARKER) :]
-        if alarm_type.upper() not in TRIGGERABLE_ALARM_TYPES:
+        alarm_type = upper_type.lower()
+        # A target names its account, so a switch with none can't be offered.
+        config_entry = (
+            hass.config_entries.async_get_entry(entry.config_entry_id)
+            if entry.config_entry_id
+            else None
+        )
+        if config_entry is None or config_entry.domain != DOMAIN:
             continue
 
         # Prefer the live friendly_name; fall back to the curated label rather
@@ -891,6 +981,8 @@ async def websocket_entities_alarms(
                 "entity_id": entry.entity_id,
                 "name": friendly_name,
                 "type": alarm_type,
+                "config_entry_id": config_entry.entry_id,
+                "account_title": config_entry.title,
             }
         )
 
@@ -966,8 +1058,9 @@ async def websocket_entities_cameras(
 
 
 def _get_config_store(hass: HomeAssistant) -> ConfigStore | None:
-    """Get the ConfigStore from hass.data."""
-    return cast("ConfigStore | None", hass.data.get(DOMAIN, {}).get("config_store"))
+    """Get the shared ConfigStore, or None when no entry is set up."""
+    shared = hass.data.get(DATA_SHARED)
+    return shared.config_store if shared else None
 
 
 @websocket_command(
@@ -1007,6 +1100,10 @@ async def websocket_config_get(
         vol.Optional("debounce_seconds"): vol.All(
             vol.Coerce(float), vol.Range(min=0.1, max=10.0)
         ),
+        vol.Optional("snapshot_retention_days"): vol.All(
+            _non_bool_int,
+            vol.Range(min=MIN_SNAPSHOT_RETENTION_DAYS, max=MAX_SNAPSHOT_RETENTION_DAYS),
+        ),
     }
 )
 @require_admin
@@ -1023,9 +1120,11 @@ async def websocket_config_set(
         return
 
     # Build update kwargs from optional fields
-    update_fields = {}
-    if "debounce_seconds" in msg:
-        update_fields["debounce_seconds"] = msg["debounce_seconds"]
+    update_fields = {
+        key: msg[key]
+        for key in ("debounce_seconds", "snapshot_retention_days")
+        if key in msg
+    }
 
     if not update_fields:
         # No fields to update, just return current config
@@ -1034,8 +1133,6 @@ async def websocket_config_set(
 
     try:
         config = await config_store.async_update(**update_fields)
-        # Update the cached config in hass.data
-        hass.data[DOMAIN]["config"] = config
         _LOGGER.info("Config updated by user %s: %s", connection.user.id, update_fields)
         connection.send_result(msg["id"], config)
     except ValueError as err:

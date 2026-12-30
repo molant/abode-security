@@ -35,12 +35,11 @@ from .const import (
     CONF_POLLING_INTERVAL,
     CONF_RETRY_COUNT,
     CONF_SNAPSHOT_RETENTION_DAYS,
-    DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
     LOGGER,
 )
 from .cookie_store import CookieStore
-from .helpers import setup_options
+from .helpers import normalize_username, setup_options
 
 CONF_MFA = "mfa_code"
 
@@ -49,6 +48,7 @@ class AbodeFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
     """Config flow for Abode."""
 
     VERSION = 1
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         """Initialize."""
@@ -72,12 +72,11 @@ class AbodeFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
         assert self._username is not None
         if self._cookie_jar is None or self._cookie_username != self._username:
             self._cookie_username = self._username
-            if (
-                self.source == SOURCE_REAUTH
-                and self._username == self._get_reauth_entry().data[CONF_USERNAME]
-            ):
+            if self.source == SOURCE_REAUTH and normalize_username(
+                self._username
+            ) == normalize_username(self._reauth_username):
                 self._cookie_jar = await CookieStore(
-                    self.hass, self._username
+                    self.hass, self._reauth_username
                 ).async_load()
             else:
                 self._cookie_jar = CookieJar()
@@ -189,15 +188,27 @@ class AbodeFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
 
         return await self._async_create_entry()
 
+    @property
+    def _reauth_username(self) -> str:
+        """The username as stored, which keys the entry's cookie file."""
+        return cast(str, self._get_reauth_entry().data[CONF_USERNAME])
+
     async def _async_create_entry(self) -> ConfigFlowResult:
         """Create the config entry."""
-        await self.async_set_unique_id(self._username)
+        unique_id = normalize_username(cast(str, self._username))
+        # The user step sets the id before login, so a flow left on an error
+        # form holds it; the configured check below still stops a duplicate.
+        await self.async_set_unique_id(unique_id, raise_on_progress=False)
 
         if self.source == SOURCE_REAUTH:
             # Force username stability on reauth: a different login means a
             # different account, which would orphan the existing entry.
-            self._abort_if_unique_id_mismatch(reason="reauth_wrong_account")
-            await CookieStore(self.hass, cast(str, self._username)).async_save(
+            # Normalise both sides: a migration clash can leave a mixed-case id,
+            # or none at all.
+            expected = self._get_reauth_entry().unique_id or self._reauth_username
+            if normalize_username(expected) != unique_id:
+                return self.async_abort(reason="reauth_wrong_account")
+            await CookieStore(self.hass, self._reauth_username).async_save(
                 await self._async_cookie_jar()
             )
             # Use data_updates so existing keys (e.g. CONF_POLLING) survive.
@@ -228,8 +239,14 @@ class AbodeFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
                 step_id="user", data_schema=vol.Schema(self.data_schema)
             )
 
-        self._username = user_input[CONF_USERNAME]
+        username: str = user_input[CONF_USERNAME]
+        self._username = username
         self._password = user_input[CONF_PASSWORD]
+        # Before logging in: Abode rate-limits, and MFA would be asked for nothing.
+        await self.async_set_unique_id(
+            normalize_username(username), raise_on_progress=False
+        )
+        self._abort_if_unique_id_configured()
 
         return await self._async_abode_login(step_id="user")
 
@@ -291,19 +308,23 @@ class AbodeOptionsFlowHandler(OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Handle basic options."""
         if user_input is not None:
-            # debug_logging and snapshot retention are read live; a reload would
-            # needlessly cancel pending delayed actions.
+            # debug_logging is read live; a reload would needlessly cancel
+            # pending delayed actions.
             entry = self.config_entry
             self.automatic_reload = setup_options(
                 user_input, entry.data
             ) != setup_options(entry.options, entry.data)
-            return self.async_create_entry(title="", data=user_input)
+            # Retention left the form for the shared ConfigStore; keep the old
+            # value so a downgrade still finds it.
+            kept = {
+                key: entry.options[key]
+                for key in (CONF_SNAPSHOT_RETENTION_DAYS,)
+                if key in entry.options
+            }
+            return self.async_create_entry(title="", data={**kept, **user_input})
 
         entry = self.config_entry
         current = setup_options(entry.options, entry.data)
-        snapshot_retention_days = self.config_entry.options.get(
-            CONF_SNAPSHOT_RETENTION_DAYS, DEFAULT_SNAPSHOT_RETENTION_DAYS
-        )
         debug_logging = self.config_entry.options.get(CONF_DEBUG_LOGGING, False)
 
         options_schema = vol.Schema(
@@ -323,13 +344,6 @@ class AbodeOptionsFlowHandler(OptionsFlowWithReload):
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=1, max=5, mode=selector.NumberSelectorMode.BOX
-                    ),
-                ),
-                vol.Optional(
-                    CONF_SNAPSHOT_RETENTION_DAYS, default=snapshot_retention_days
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=1, max=365, step=1, mode=selector.NumberSelectorMode.BOX
                     ),
                 ),
                 vol.Optional(

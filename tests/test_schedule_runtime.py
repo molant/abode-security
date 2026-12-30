@@ -10,6 +10,7 @@ mock Abode server.  Time control relies on:
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -22,10 +23,11 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import Context, CoreState, HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import async_fire_time_changed
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.abode_security.const import (
     CONTEXT_ID_PREFIX,
+    DOMAIN,
     EVENT_SCHEDULE_FAILED,
     EVENT_SCHEDULE_FIRED,
     EVENT_SCHEDULE_SKIPPED,
@@ -47,13 +49,15 @@ from custom_components.abode_security.scheduling.models import (
 )
 from custom_components.abode_security.scheduling.scheduler import CancelHandle
 from custom_components.abode_security.scheduling.state_machine import expected_disarm_at
-from custom_components.abode_security.scheduling.store import SchedulesStore
+
+from .common import make_schedules_store, register_abode_panel
 
 # ---------------------------------------------------------------------------
 # Helpers — event capture
 # ---------------------------------------------------------------------------
 
 _PANEL = "alarm_control_panel.abode_test"
+_ENTRY_TITLE = "home@example.com"
 
 
 def _set_panel(hass: HomeAssistant, state: str, context: Context | None = None) -> None:
@@ -231,8 +235,18 @@ async def manager(
     fake_scheduler: FakeScheduleClock,
     fake_mode_changer: FakeModeChanger,
 ):
-    store = SchedulesStore(hass)
-    mgr = ScheduleManager(hass, store, fake_clock, fake_scheduler, fake_mode_changer)
+    entry = MockConfigEntry(domain=DOMAIN, title=_ENTRY_TITLE)
+    entry.add_to_hass(hass)
+    register_abode_panel(hass, entry, _PANEL)
+    store = make_schedules_store(hass, entry.entry_id)
+    mgr = ScheduleManager(
+        hass,
+        store,
+        fake_clock,
+        fake_scheduler,
+        fake_mode_changer,
+        entry_id=entry.entry_id,
+    )
     await store.async_load()  # load empty store; skip full async_setup
     yield mgr
     await mgr.async_shutdown()
@@ -3272,6 +3286,7 @@ class TestEventPayloads:
             assert key in ev, f"missing key: {key}"
         assert ev["action"] == "arm"
         assert ev["target_mode"] == "home"
+        assert ev["config_entry_id"] == manager._entry_id
 
     async def test_schedule_skipped_payload_shape(
         self,
@@ -3293,6 +3308,7 @@ class TestEventPayloads:
         ev = skipped[0]
         for key in ("schedule_id", "schedule_name", "action", "reason", "skipped_at"):
             assert key in ev, f"missing key: {key}"
+        assert ev["config_entry_id"] == manager._entry_id
 
     async def test_schedule_failed_payload_shape(
         self,
@@ -3325,6 +3341,71 @@ class TestEventPayloads:
         ):
             assert key in ev, f"missing key: {key}"
         assert ev["attempts"] == SCHEDULE_RETRY_TOTAL_ATTEMPTS
+        assert ev["config_entry_id"] == manager._entry_id
+
+    async def test_fire_failed_issue_names_the_account(
+        self,
+        hass: HomeAssistant,
+        manager: ScheduleManager,
+        fake_mode_changer: FakeModeChanger,
+    ) -> None:
+        """The repair issue says which account's schedule failed."""
+        _set_panel(hass, "disarmed")
+        fake_mode_changer.set_fail_count(999)
+        pair = await manager.async_create(
+            weekdays=["mon"], arm_time="22:00", disarm_time="06:00"
+        )
+        with _no_retry_sleeps():
+            await manager.async_arm(pair.id)
+        await hass.async_block_till_done()
+
+        issue = ir.async_get(hass).async_get_issue(
+            DOMAIN, f"{REPAIR_ISSUE_SCHEDULE_FIRE_FAILED}_{pair.id}"
+        )
+        assert issue is not None
+        assert issue.translation_placeholders is not None
+        assert issue.translation_placeholders["account"] == _ENTRY_TITLE
+
+    async def test_account_falls_back_to_entry_id_without_an_entry(
+        self,
+        hass: HomeAssistant,
+        fake_clock: FakeClock,
+        fake_scheduler: FakeScheduleClock,
+        fake_mode_changer: FakeModeChanger,
+    ) -> None:
+        """A manager built on a bare id names the account by that id."""
+        mgr = ScheduleManager(
+            hass,
+            make_schedules_store(hass, "bare-entry-id"),
+            fake_clock,
+            fake_scheduler,
+            fake_mode_changer,
+            entry_id="bare-entry-id",
+        )
+        assert mgr._entry_title() == "bare-entry-id"
+
+
+class TestLogPrefix:
+    async def test_log_lines_carry_the_account_title(
+        self,
+        hass: HomeAssistant,
+        manager: ScheduleManager,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Two accounts' schedule logs can be told apart."""
+        _set_panel(hass, "armed_away")
+        pair = await manager.async_create(
+            weekdays=["mon"], arm_time="22:00", disarm_time="06:00"
+        )
+        with caplog.at_level(
+            logging.INFO, logger="custom_components.abode_security.scheduling"
+        ):
+            await manager.async_arm(pair.id)
+        await hass.async_block_till_done()
+
+        skipped = [r.getMessage() for r in caplog.records if "skipped" in r.message]
+        assert skipped
+        assert all(line.startswith(f"[{_ENTRY_TITLE}] ") for line in skipped)
 
 
 class TestIdempotency:

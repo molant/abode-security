@@ -294,6 +294,22 @@ class TestAbodeSystemWithAdvancedFeatures:
         assert system.event_filter.should_process("device_update") is True
         assert system.event_filter.should_process("alarm_state_change") is False
 
+    def test_panel_mac_is_the_alarm_uuid(self, mock_abode_client: MagicMock) -> None:
+        mock_abode_client.get_alarm.return_value.uuid = "aabbccddeeff"
+        system = AbodeSystem(abode=mock_abode_client, polling=False)
+
+        assert system.panel_mac == "aabbccddeeff"
+
+    def test_panel_mac_raises_without_an_alarm(
+        self, mock_abode_client: MagicMock
+    ) -> None:
+        """No fallback id: one would bring back the cross-account collision."""
+        mock_abode_client.get_alarm.return_value = None
+        system = AbodeSystem(abode=mock_abode_client, polling=False)
+
+        with pytest.raises(RuntimeError):
+            _ = system.panel_mac
+
 
 @pytest.mark.asyncio
 async def test_batch_device_operations() -> None:

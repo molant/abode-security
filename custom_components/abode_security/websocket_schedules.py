@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import probatio as vol
 from homeassistant.components.websocket_api.decorators import (
@@ -13,7 +13,8 @@ from homeassistant.components.websocket_api.decorators import (
 )
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN, MAX_SCHEDULE_NAME_LENGTH
+from .const import MAX_SCHEDULE_NAME_LENGTH
+from .helpers import ENTRY_ID, resolve_ws_entry
 from .scheduling.models import WEEKDAYS
 
 if TYPE_CHECKING:
@@ -38,12 +39,19 @@ def _non_bool_bool(value: object) -> bool:
     return value
 
 
-def _get_schedule_manager(hass: HomeAssistant) -> ScheduleManager | None:
-    """Return the ScheduleManager from hass.data, or None if not ready."""
-    return cast(
-        "ScheduleManager | None",
-        hass.data.get(DOMAIN, {}).get("schedule_manager"),
-    )
+def _get_schedule_manager(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> ScheduleManager | None:
+    """Return the addressed account's ScheduleManager, else send the error."""
+    entry = resolve_ws_entry(hass, connection, msg)
+    if entry is None:
+        return None
+    manager: ScheduleManager | None = entry.runtime_data.schedule_manager
+    if manager is None:
+        connection.send_error(
+            msg["id"], "not_ready", "Schedule manager not initialized"
+        )
+    return manager
 
 
 # --- schedules/list ---
@@ -58,6 +66,7 @@ def _get_schedule_manager(hass: HomeAssistant) -> ScheduleManager | None:
 @websocket_command(
     {
         vol.Required("type"): "abode_security/schedules/list",
+        vol.Optional(ENTRY_ID): str,
     }
 )
 @async_response
@@ -67,11 +76,8 @@ async def websocket_schedules_list(
     msg: dict[str, Any],
 ) -> None:
     """List all schedules, sorted ascending by created_at."""
-    manager = _get_schedule_manager(hass)
+    manager = _get_schedule_manager(hass, connection, msg)
     if manager is None:
-        connection.send_error(
-            msg["id"], "not_ready", "Schedule manager not initialized"
-        )
         return
 
     pairs = await manager.async_get_all()
@@ -88,6 +94,7 @@ async def websocket_schedules_list(
 @websocket_command(
     {
         vol.Required("type"): "abode_security/schedules/get",
+        vol.Optional(ENTRY_ID): str,
         vol.Required("schedule_id"): str,
     }
 )
@@ -98,11 +105,8 @@ async def websocket_schedules_get(
     msg: dict[str, Any],
 ) -> None:
     """Get a single schedule by id."""
-    manager = _get_schedule_manager(hass)
+    manager = _get_schedule_manager(hass, connection, msg)
     if manager is None:
-        connection.send_error(
-            msg["id"], "not_ready", "Schedule manager not initialized"
-        )
         return
 
     schedule_id = msg["schedule_id"]
@@ -122,6 +126,7 @@ async def websocket_schedules_get(
 @websocket_command(
     {
         vol.Required("type"): "abode_security/schedules/create",
+        vol.Optional(ENTRY_ID): str,
         vol.Optional("name", default=""): vol.All(
             str, vol.Length(max=MAX_SCHEDULE_NAME_LENGTH)
         ),
@@ -142,11 +147,8 @@ async def websocket_schedules_create(
     msg: dict[str, Any],
 ) -> None:
     """Create a new schedule."""
-    manager = _get_schedule_manager(hass)
+    manager = _get_schedule_manager(hass, connection, msg)
     if manager is None:
-        connection.send_error(
-            msg["id"], "not_ready", "Schedule manager not initialized"
-        )
         return
 
     try:
@@ -171,6 +173,7 @@ _MUTABLE_FIELDS = frozenset({"name", "weekdays", "arm_time", "disarm_time", "ena
 @websocket_command(
     {
         vol.Required("type"): "abode_security/schedules/update",
+        vol.Optional(ENTRY_ID): str,
         vol.Required("schedule_id"): str,
         vol.Optional("name"): vol.All(str, vol.Length(max=MAX_SCHEDULE_NAME_LENGTH)),
         vol.Optional("weekdays"): vol.All(
@@ -190,11 +193,8 @@ async def websocket_schedules_update(
     msg: dict[str, Any],
 ) -> None:
     """Update a schedule (partial update)."""
-    manager = _get_schedule_manager(hass)
+    manager = _get_schedule_manager(hass, connection, msg)
     if manager is None:
-        connection.send_error(
-            msg["id"], "not_ready", "Schedule manager not initialized"
-        )
         return
 
     update_fields = {k: v for k, v in msg.items() if k in _MUTABLE_FIELDS}
@@ -226,6 +226,7 @@ async def websocket_schedules_update(
 @websocket_command(
     {
         vol.Required("type"): "abode_security/schedules/delete",
+        vol.Optional(ENTRY_ID): str,
         vol.Required("schedule_id"): str,
     }
 )
@@ -237,11 +238,8 @@ async def websocket_schedules_delete(
     msg: dict[str, Any],
 ) -> None:
     """Delete a schedule."""
-    manager = _get_schedule_manager(hass)
+    manager = _get_schedule_manager(hass, connection, msg)
     if manager is None:
-        connection.send_error(
-            msg["id"], "not_ready", "Schedule manager not initialized"
-        )
         return
 
     pair_id = msg["schedule_id"]

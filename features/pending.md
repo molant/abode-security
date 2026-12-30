@@ -61,11 +61,6 @@ The frontend panel (`frontend/src/abode-panel.ts`) currently implements Actions 
 
 **Source**: Phase 5 of better-development
 
-- [ ] Cache busting with timestamped filenames (deferred for simplicity)
-  - Currently using fixed filename `abode-security-panel.js`
-  - Would require updating panel registration to use dynamic filename
-  - Could use a manifest file or HA's resource versioning
-
 - [ ] **Enable `@typescript-eslint/no-floating-promises`** (deferred from PR #30)
   - Would catch unhandled promise rejections in async event handlers and
     fire-and-forget calls. The codebase has ~10 intentional patterns
@@ -129,6 +124,59 @@ The frontend panel (`frontend/src/abode-panel.ts`) currently implements Actions 
       letting them accumulate. (`_start_panel_listener`'s is *not* in this set:
       `test_deferred_listener_retry_does_not_resurrect_after_shutdown` already
       pins it, and the retry comment depends on that.)
+
+- [ ] Run the multi-account Phase 2 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the steps are in
+      `multi-account/phase-2-runtime-split.md` under "Manual Verification
+      with MCP Tools". They are the only end-to-end check that existing
+      schedules survive the move to per-account storage and that the legacy
+      file is never written.
+
+- [ ] Run the multi-account Phase 3 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the steps are in
+      `multi-account/phase-3-panel-per-account.md` under "Manual Verification
+      with MCP Tools". They check that the Modes tab still finds the real
+      panel now that the lookup is per account with no entity_id fallback.
+
+- [ ] Run the multi-account Phase 4 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the steps are in
+      `multi-account/phase-4-action-targets.md` under "Manual Verification
+      with MCP Tools". They are the only end-to-end check that existing
+      actions survive the import into targets with the legacy file untouched,
+      and that the Test button still arms the panic switch and fires the
+      event with `targets`.
+
+- [ ] Run the multi-account Phase 5 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the step is in
+      `multi-account/phase-5-services-and-events.md` under "Manual
+      Verification with MCP Tools". It is the only check that the optional
+      account picker renders from `services.yaml`.
+
+- [ ] Run the multi-account Phase 6 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the step is in
+      `multi-account/phase-6-unique-ids.md` under "Manual Verification with
+      MCP Tools". It is the only check that a registry written by `main`
+      keeps every entity_id through the unique_id and device identifier
+      rename, with no duplicate unique_id lines in the HA log.
+
+- [ ] Run the multi-account Phase 8 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the steps are in
+      `multi-account/phase-8-frontend.md` under "Manual Verification with
+      MCP Tools". They are the only browser check of the panel with two
+      accounts and with one, and they produce the screenshots the Phase 8 PR
+      still lacks.
+
+- [ ] Run the multi-account Phase 9 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the steps are in
+      `multi-account/phase-9-enable.md` under "Manual Verification with MCP
+      Tools". They are the only check that a second account can be added
+      from the Add Integration dialog, and that removing it leaves the first
+      account running.
+
+- [ ] Delete the legacy `abode_security_actions` and `abode_security_schedules`
+      storage files once multi-account has shipped stable. They are kept so a
+      downgrade finds the pre-upgrade data; see "Migrations" in
+      `multi-account/README.md`.
 
 ## Documentation
 

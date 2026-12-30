@@ -1,6 +1,6 @@
 # Action-Triggered Notifications
 
-When an Abode action fires, the integration emits an `abode_security.action_triggered` event enriched with the triggering sensor's context (friendly name, area, device class, prior/new state) and — when the sensor's device also exposes a `camera.*` entity and the system is in `home` or `away` mode — a snapshot URL ready to use as `data.image` in a mobile notification. The integration never calls `notify.*` itself; you wire notifications via your own HA automation or the bundled blueprint.
+When an Abode action fires, the integration emits an `abode_security.action_triggered` event enriched with the triggering sensor's context (friendly name, area, device class, prior/new state) and — when the sensor's device also exposes a `camera.*` entity and a matching target's panel is in `home` or `away` mode — a snapshot URL ready to use as `data.image` in a mobile notification. The integration never calls `notify.*` itself; you wire notifications via your own HA automation or the bundled blueprint.
 
 > ⚠️ **Security note**: Snapshots are written under `/config/www/` and served at `/local/abode_security_snapshots/...` **without authentication**. Anyone with the URL can view the image. If your HA instance is internet-exposed or shared with untrusted users, factor this into your `snapshot_retention_days` setting and be mindful of which URLs you share.
 
@@ -17,12 +17,13 @@ All keys are always present in the payload; values are `null` when they cannot b
 | `action_id` | str (UUID) | never | `"<uuid-of-your-abode-action>"` — see [Finding your Abode action's UUID](#finding-your-abode-actions-uuid) |
 | `action_name` | str | never | `"Front Door Motion"` |
 | `triggered_by` | str (entity_id) | never | `"binary_sensor.front_door_motion"` |
-| `mode` | str | never | `"home"`, `"away"`, or `"standby"` |
+| `mode` | str | never | `"home"`, `"away"`, or `"standby"` — the first matching target's panel mode, see [`targets`](#targets--what-each-account-did) |
 | `alarms_triggered` | list[str] | empty list, never null | `["switch.abode_alarm_panic_alarm"]` |
 | `alarms_failed` | list[str] | empty list, never null | `[]` |
 | `alarm_outcome` | str | never | `"armed"`, `"partial"`, `"failed"`, `"none"` — see below |
-| `alarm_failures` | dict[str, str] | empty dict, never null | `{"switch.abode_alarm_burglar_alarm": "api_error: (400, ...)"}` |
+| `alarm_failures` | dict[str, str] | empty dict, never null | `{"switch.abode_alarm_panic_alarm": "entity_unavailable"}` |
 | `severity` | str | never | `"critical"`, `"high"`, `"normal"` — see below |
+| `targets` | list[dict] | never; one item per target | see [`targets`](#targets--what-each-account-did) |
 | `timestamp` | str (ISO 8601 UTC) | never | `"2026-05-21T18:42:01.234567+00:00"` |
 | `sensor_friendly_name` | str | sensor has no friendly_name attribute | `"Front Door"` |
 | `sensor_device_class` | str | sensor has no device_class | `"motion"`, `"door"`, `"window"` |
@@ -31,7 +32,7 @@ All keys are always present in the payload; values are `null` when they cannot b
 | `sensor_area_id` | str | sensor has no assigned area (entity- or device-level) | `"garage"` |
 | `sensor_area_name` | str | same as above | `"Garage"` |
 | `camera_entity_id` | str (entity_id) | no co-located camera on the sensor's device | `"camera.front_door"` |
-| `snapshot_path` | str (URL) | `standby` mode, no co-located camera, OR snapshot failed | `"/local/abode_security_snapshots/20260521T184201_123_7f3b6a2c_binary_sensor_front_door.jpg"` |
+| `snapshot_path` | str (URL) | every matching target in `standby`, no co-located camera, OR snapshot failed | `"/local/abode_security_snapshots/20260521T184201_123_7f3b6a2c_binary_sensor_front_door.jpg"` |
 | `snapshot_error` | str | snapshot succeeded or was not attempted | `"timeout"`, `"service_error: ..."` |
 
 ### `alarm_outcome` — did the alarm actually fire?
@@ -43,13 +44,14 @@ All keys are always present in the payload; values are `null` when they cannot b
 | `failed` | None raised. **No alarm, and your monitoring service was not contacted.** |
 | `none` | Notification-only action — no alarm is configured. |
 
-`alarm_failures` maps each failed entity to a reason:
+`alarm_failures` maps each failed entity to a reason. A target whose switch could not be found has no entity, so it is keyed by its label, `<config_entry_id>:<ALARM_TYPE>` (the same key appears in `alarms_failed`):
 
 | Reason | Meaning |
 |---|---|
-| `entity_missing` | The stored entity_id no longer exists. |
+| `switch_not_found` | The target's account has no registered, enabled manual-alarm switch of that type (removed or disabled since the action was saved). |
+| `entity_missing` | The switch's entity no longer exists. |
 | `entity_unavailable` | The switch was unavailable, so Home Assistant never dispatched to it — commonly a dropped Abode SocketIO connection. |
-| `entity_wrong_domain` | The stored entity_id is not a `switch.*`, so `switch.turn_on` had nothing to dispatch to. |
+| `entity_wrong_domain` | The resolved entity is not a `switch.*`, so `switch.turn_on` had nothing to dispatch to. Defensive: targets resolve to switches through the registry. |
 | `api_error: …` | Abode rejected the request — e.g. an alarm type it will not raise on demand, see [Manual alarm types](./ARCHITECTURE.md#manual-alarm-types). |
 
 **Always branch on `alarm_outcome` in your automation.** An action whose alarm failed
@@ -63,7 +65,7 @@ Computed by the integration so every automation escalates consistently:
 | Value | When |
 |---|---|
 | `critical` | An alarm was armed, **or** an alarm failed to arm. |
-| `high` | `away` mode with no alarm involved. |
+| `high` | No alarm involved, and any matching target's panel is in `away` (even if the top-level `mode` is another target's). |
 | `normal` | Everything else (standby, home-mode notification-only). |
 
 Test fires via `fire_test_notification` are scored the same way as real ones —
@@ -72,6 +74,22 @@ your escalation setup end to end.
 
 A *failed* alarm is deliberately `critical`, not lesser — you need to know
 immediately that the escalation you were counting on did not happen.
+
+### `targets` — what each account did
+
+An action has one or more targets, each an Abode account, an alarm to raise there (or none, for event only) and the modes of that account's panel in which it fires. Each target is gated by its own panel, so an action can raise a panic alarm at one home while the other is disarmed. When **no** target matches, the action fires no event at all.
+
+`targets` lists every target of the action, in its stored order, matched or not:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `config_entry_id` | str | The target's Abode account. |
+| `panel_entity_id` | str or null | That account's alarm panel; null when it has none. |
+| `mode` | str or null | That panel's mode when the action ran; null when unknown. |
+| `alarm_type` | str or null | `"PANIC"`, `"SILENT_PANIC"`, `"MEDICAL"`, or null for event only. |
+| `outcome` | str | `armed`, `failed`, `event_only` (matched, no alarm), or `skipped` (its panel was not in one of its modes). |
+
+The top-level `mode` is the first matching target's mode. The alarm fields (`alarms_triggered`, `alarms_failed`, `alarm_outcome`, `alarm_failures`) cover the matched targets with an alarm. A camera snapshot is taken when any matching target's panel is in `home` or `away`. `fire_test_notification` lists every target as `event_only`, with `mode` set to the mode you pass.
 
 ---
 
@@ -247,9 +265,15 @@ The blueprint inputs are:
 
 ## Notification-only actions
 
-The **Alarm to trigger** field in the action editor is optional. Pick **None (notification only)** to create an action that fires `abode_security.action_triggered` (with snapshot, area, etc.) but does not arm any switch. Useful for sensors that should notify without escalating, and for testing the notification path end-to-end without setting off the panel.
+Each panel card in the action editor has an alarm choice. Pick **Event only** on every checked panel to create an action that fires `abode_security.action_triggered` (with snapshot, area, etc.) but does not arm any switch. Useful for sensors that should notify without escalating, and for testing the notification path end-to-end without setting off the panel.
 
 In the event payload, `alarms_triggered` and `alarms_failed` are both empty lists for notification-only actions.
+
+---
+
+## Abode automations and integration actions
+
+Keep each rule in one place. Automations made in the Abode app run on Abode's side, and actions made in this integration's panel run in Home Assistant; neither knows about the other. If you rebuild an Abode automation as an integration action, for example to cover a second account, both fire on the same sensor: two alarms, two notifications. Move the rule rather than copying it: create the integration action, then delete or disable the Abode automation.
 
 ---
 
@@ -304,7 +328,7 @@ When you tap a snapshot notification generated by the blueprint or the minimal a
 
 ### I'm not getting `snapshot_path` — why?
 
-- Is `mode` `standby`? Snapshots are skipped in standby by design.
+- Is every matching target in `standby` (check each `targets` item's `mode`)? Snapshots are skipped then by design.
 - Does the triggering sensor's HA device also expose a `camera.*` entity? Check **Settings → Devices** → your device → **Entities** tab — a camera entry must appear there.
 - Is `snapshot_error` set? Common values:
   - `"timeout"` — the `camera.snapshot` service took more than 3 seconds
@@ -319,7 +343,7 @@ When you tap a snapshot notification generated by the blueprint or the minimal a
 
 ### Snapshots are filling my disk
 
-- Lower `snapshot_retention_days` in the integration options (**Settings → Devices & Services → Abode Security → Configure**). The minimum is 1 day.
+- Lower `snapshot_retention_days` (1–365, default 30). It is one setting shared by every account: **Keep snapshots for N days** at the top of the panel's Cameras tab (admins only), or the `abode_security/config/set` WebSocket command. A value set in the integration options before this setting moved is carried over once.
 
 ---
 
@@ -329,9 +353,11 @@ When a scheduled arm or disarm fires (or is skipped/failed), the integration emi
 
 | Event | When it fires | Key payload fields |
 |---|---|---|
-| `abode_security.schedule_fired` | Arm or disarm succeeded | `schedule_id`, `schedule_name`, `action` ("arm"/"disarm"), `target_mode`, `fired_at` |
-| `abode_security.schedule_skipped` | Arm/disarm skipped (Away active, already Home, panel unavailable, or manual override) | `schedule_id`, `schedule_name`, `action`, `reason`, `skipped_at` |
-| `abode_security.schedule_failed` | All 4 attempts failed **and** the panel never reached the target mode within the 90 s confirmation window | `schedule_id`, `schedule_name`, `action`, `error`, `attempts`, `failed_at` |
+| `abode_security.schedule_fired` | Arm or disarm succeeded | `schedule_id`, `schedule_name`, `config_entry_id`, `action` ("arm"/"disarm"), `target_mode`, `fired_at` |
+| `abode_security.schedule_skipped` | Arm/disarm skipped (Away active, already Home, panel unavailable, or manual override) | `schedule_id`, `schedule_name`, `config_entry_id`, `action`, `reason`, `skipped_at` |
+| `abode_security.schedule_failed` | All 4 attempts failed **and** the panel never reached the target mode within the 90 s confirmation window | `schedule_id`, `schedule_name`, `config_entry_id`, `action`, `error`, `attempts`, `failed_at` |
+
+`config_entry_id` is the id of the Abode account whose schedule it was.
 
 > **Note on timing.** Arming takes ~60 s on real hardware, and Abode rejects a mode change issued while one is already in progress. The integration therefore waits for the panel to actually reach the target mode before reporting a failure, so `schedule_failed` can arrive up to ~111 s after the scheduled time (21 s of retries plus a 90 s confirmation window). An arm that eventually succeeds emits `schedule_fired`, never `schedule_failed` — previously a slow-but-successful arm was reported as a failure.
 

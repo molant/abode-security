@@ -4,12 +4,12 @@
 
 import type {
   HomeAssistant,
+  Account,
   AbodeAction,
   AbodeCamera,
   AbodeMode,
   Mode,
   SensorsByCategory,
-  AlarmEntity,
   AbodeSchedule,
   ScheduleCreateInput,
   ScheduleUpdateInput,
@@ -59,9 +59,10 @@ export interface ModesListResponse {
   panel_entity_id?: string | null;
 }
 
-export async function fetchModes(hass: HomeAssistant): Promise<ModesListResponse> {
+export async function fetchModes(hass: HomeAssistant, entryId: string): Promise<ModesListResponse> {
   return hass.callWS<ModesListResponse>({
     type: 'abode_security/modes/list',
+    entry_id: entryId,
   });
 }
 
@@ -69,9 +70,10 @@ export async function fetchModes(hass: HomeAssistant): Promise<ModesListResponse
  * Switch the active Abode mode. Backend delegates to the corresponding
  * alarm_control_panel service (alarm_disarm / alarm_arm_home / alarm_arm_away).
  */
-export async function setMode(hass: HomeAssistant, modeId: Mode): Promise<void> {
+export async function setMode(hass: HomeAssistant, entryId: string, modeId: Mode): Promise<void> {
   await hass.callWS({
     type: 'abode_security/modes/set',
+    entry_id: entryId,
     mode_id: modeId,
   });
 }
@@ -87,13 +89,13 @@ export async function fetchSensors(hass: HomeAssistant): Promise<SensorsByCatego
 }
 
 /**
- * Fetch alarm entities.
+ * Fetch every Abode account, loaded or not.
  */
-export async function fetchAlarms(hass: HomeAssistant): Promise<AlarmEntity[]> {
-  const response = await hass.callWS<{ alarms: AlarmEntity[] }>({
-    type: 'abode_security/entities/alarms',
+export async function fetchAccounts(hass: HomeAssistant): Promise<Account[]> {
+  const response = await hass.callWS<{ accounts: Account[] }>({
+    type: 'abode_security/accounts/list',
   });
-  return response.alarms;
+  return response.accounts;
 }
 
 /**
@@ -163,8 +165,13 @@ export async function testAction(hass: HomeAssistant, id: string): Promise<void>
  */
 export interface AbodeIntegrationConfig {
   debounce_seconds: number;
+  snapshot_retention_days: number;
   debug_logging: boolean;
 }
+
+export type IntegrationConfigPatch = Partial<
+  Pick<AbodeIntegrationConfig, 'debounce_seconds' | 'snapshot_retention_days'>
+>;
 
 export async function fetchIntegrationConfig(hass: HomeAssistant): Promise<AbodeIntegrationConfig> {
   return hass.callWS<AbodeIntegrationConfig>({
@@ -173,11 +180,28 @@ export async function fetchIntegrationConfig(hass: HomeAssistant): Promise<Abode
 }
 
 /**
- * Fetch all Home schedules.
+ * Change shared settings. The reply carries no `debug_logging`.
  */
-export async function fetchSchedules(hass: HomeAssistant): Promise<AbodeSchedule[]> {
+export async function setIntegrationConfig(
+  hass: HomeAssistant,
+  patch: IntegrationConfigPatch,
+): Promise<Omit<AbodeIntegrationConfig, 'debug_logging'>> {
+  return hass.callWS<Omit<AbodeIntegrationConfig, 'debug_logging'>>({
+    type: 'abode_security/config/set',
+    ...patch,
+  });
+}
+
+/**
+ * Fetch one account's Home schedules.
+ */
+export async function fetchSchedules(
+  hass: HomeAssistant,
+  entryId: string,
+): Promise<AbodeSchedule[]> {
   const response = await hass.callWS<{ schedules: AbodeSchedule[] }>({
     type: 'abode_security/schedules/list',
+    entry_id: entryId,
   });
   return response.schedules;
 }
@@ -185,8 +209,16 @@ export async function fetchSchedules(hass: HomeAssistant): Promise<AbodeSchedule
 /**
  * Fetch a single schedule by ID.
  */
-export async function getSchedule(hass: HomeAssistant, id: string): Promise<AbodeSchedule> {
-  return hass.callWS<AbodeSchedule>({ type: 'abode_security/schedules/get', schedule_id: id });
+export async function getSchedule(
+  hass: HomeAssistant,
+  entryId: string,
+  id: string,
+): Promise<AbodeSchedule> {
+  return hass.callWS<AbodeSchedule>({
+    type: 'abode_security/schedules/get',
+    entry_id: entryId,
+    schedule_id: id,
+  });
 }
 
 /**
@@ -194,9 +226,14 @@ export async function getSchedule(hass: HomeAssistant, id: string): Promise<Abod
  */
 export async function createSchedule(
   hass: HomeAssistant,
+  entryId: string,
   data: ScheduleCreateInput,
 ): Promise<AbodeSchedule> {
-  return hass.callWS<AbodeSchedule>({ type: 'abode_security/schedules/create', ...data });
+  return hass.callWS<AbodeSchedule>({
+    type: 'abode_security/schedules/create',
+    entry_id: entryId,
+    ...data,
+  });
 }
 
 /**
@@ -205,11 +242,13 @@ export async function createSchedule(
  */
 export async function updateSchedule(
   hass: HomeAssistant,
+  entryId: string,
   data: ScheduleUpdateInput,
 ): Promise<AbodeSchedule> {
   const { id, ...rest } = data;
   return hass.callWS<AbodeSchedule>({
     type: 'abode_security/schedules/update',
+    entry_id: entryId,
     schedule_id: id,
     ...rest,
   });
@@ -218,6 +257,14 @@ export async function updateSchedule(
 /**
  * Delete a schedule.
  */
-export async function deleteSchedule(hass: HomeAssistant, id: string): Promise<void> {
-  await hass.callWS({ type: 'abode_security/schedules/delete', schedule_id: id });
+export async function deleteSchedule(
+  hass: HomeAssistant,
+  entryId: string,
+  id: string,
+): Promise<void> {
+  await hass.callWS({
+    type: 'abode_security/schedules/delete',
+    entry_id: entryId,
+    schedule_id: id,
+  });
 }

@@ -26,11 +26,12 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 
 from . import action_repair, snapshot
-from .const import ALARM_SWITCH_DOMAIN, DOMAIN
-from .helpers import find_abode_alarm_panel
+from .const import ALARM_SWITCH_DOMAIN
+from .helpers import alarm_switch_entity_id, find_abode_alarm_panel
 
 if TYPE_CHECKING:
-    from .action_manager import AbodeAction, ActionManager
+    from .action_manager import AbodeAction, ActionManager, ActionTarget
+    from .config_store import ConfigStore
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,51 @@ STATE_TO_MODE = {
     "armed_home": "home",
     "armed_away": "away",
 }
+
+
+@dataclass
+class TargetResult:
+    """What one target did when its action ran."""
+
+    target: ActionTarget
+    panel_entity_id: str | None
+    # The panel's mode at evaluation time, None if there is no panel.
+    mode: str | None
+    outcome: str  # "armed" | "failed" | "event_only" | "skipped"
+
+    def as_event(self) -> dict[str, Any]:
+        """Return this result as an item of the event's ``targets``."""
+        return {
+            "config_entry_id": self.target.config_entry_id,
+            "panel_entity_id": self.panel_entity_id,
+            "mode": self.mode,
+            "alarm_type": self.target.alarm_type,
+            "outcome": self.outcome,
+        }
+
+
+def _panel(hass: HomeAssistant, entry_id: str) -> tuple[str | None, str | None]:
+    """Return one account's panel entity_id and mode, each None if unknown."""
+    state = find_abode_alarm_panel(hass, entry_id)
+    if state is None:
+        return None, None
+    return state.entity_id, STATE_TO_MODE.get(state.state)
+
+
+def _pair(target: ActionTarget) -> tuple[str, str | None]:
+    return target.config_entry_id, target.alarm_type
+
+
+def matching_targets(
+    hass: HomeAssistant, action: AbodeAction
+) -> list[tuple[ActionTarget, str]]:
+    """Targets whose panel is currently in one of their modes, paired with that mode, in stored order."""
+    matched = []
+    for target in action.targets:
+        _, mode = _panel(hass, target.config_entry_id)
+        if mode is not None and mode in target.modes:
+            matched.append((target, mode))
+    return matched
 
 
 def _alarm_outcome(triggered: list[str], failed: list[str]) -> str:
@@ -94,15 +140,18 @@ class ActionTriggerCoordinator:
         self,
         hass: HomeAssistant,
         action_manager: ActionManager,
+        config_store: ConfigStore,
     ) -> None:
         """Initialize the coordinator.
 
         Args:
             hass: Home Assistant instance
             action_manager: ActionManager for querying actions
+            config_store: ConfigStore read for debounce_seconds at each trigger
         """
         self._hass = hass
         self._action_manager = action_manager
+        self._config_store = config_store
         self._unsub_state_change: Any = None
         self._pending_delays: dict[str, CALLBACK_TYPE] = {}
         self._last_trigger_times: dict[str, float] = {}
@@ -127,17 +176,6 @@ class ActionTriggerCoordinator:
         self._last_trigger_times.clear()
 
         _LOGGER.info("ActionTriggerCoordinator stopped")
-
-    def _get_current_mode(self) -> str | None:
-        """Get the current alarm mode.
-
-        Returns:
-            Mode string ('standby', 'home', 'away') or None if no alarm panel found.
-        """
-        panel_state = find_abode_alarm_panel(self._hass)
-        if panel_state is None:
-            return None
-        return STATE_TO_MODE.get(panel_state.state)
 
     @callback
     def _handle_state_change(self, event: Event[EventStateChangedData]) -> None:
@@ -205,20 +243,16 @@ class ActionTriggerCoordinator:
         Args:
             context: Snapshot of sensor state captured at the moment of trigger
         """
-        current_mode = self._get_current_mode()
-        if current_mode is None:
-            _LOGGER.debug(
-                "No alarm panel found, skipping action trigger for %s",
-                context.entity_id,
-            )
-            return
-
-        # Get actions for current mode (only enabled actions)
-        actions = await self._action_manager.async_get_by_mode(current_mode)
+        actions = await self._action_manager.async_get_for_sensor(context.entity_id)
 
         for action in actions:
-            # Check if this sensor is in the action's sensor list
-            if context.entity_id not in action.sensor_entity_ids:
+            matched = matching_targets(self._hass, action)
+            if not matched:
+                _LOGGER.debug(
+                    "No target of action '%s' is in its panel's mode; skipping for %s",
+                    action.name,
+                    context.entity_id,
+                )
                 continue
 
             # Check debounce
@@ -228,8 +262,7 @@ class ActionTriggerCoordinator:
                 )
                 continue
 
-            # Trigger the action
-            await self._trigger_action(action, context, current_mode)
+            await self._trigger_action(action, context, matched)
 
     def _should_trigger(self, action_id: str, sensor_id: str) -> bool:
         """Check if an action should trigger based on debounce settings.
@@ -244,9 +277,7 @@ class ActionTriggerCoordinator:
         key = f"{action_id}:{sensor_id}"
         now = datetime.now(UTC).timestamp()
 
-        # Get debounce setting from config
-        config = self._hass.data.get(DOMAIN, {}).get("config", {})
-        debounce_seconds = config.get("debounce_seconds", 1.0)
+        debounce_seconds = self._config_store.get_config()["debounce_seconds"]
 
         last_trigger = self._last_trigger_times.get(key, 0)
         if now - last_trigger < debounce_seconds:
@@ -256,7 +287,10 @@ class ActionTriggerCoordinator:
         return True
 
     async def _trigger_action(
-        self, action: AbodeAction, context: _SensorTriggerContext, current_mode: str
+        self,
+        action: AbodeAction,
+        context: _SensorTriggerContext,
+        matched: list[tuple[ActionTarget, str]],
     ) -> None:
         """Trigger an action, potentially with delay.
 
@@ -264,13 +298,13 @@ class ActionTriggerCoordinator:
             action: The action to trigger
             context: Snapshot of sensor state captured at the moment of trigger;
                      carried into the closure so delayed callbacks use trigger-time data
-            current_mode: The current alarm mode
+            matched: The targets whose panel is in one of their modes
         """
         _LOGGER.info(
-            "Action '%s' triggered by %s in mode %s",
+            "Action '%s' triggered by %s for %s",
             action.name,
             context.entity_id,
-            current_mode,
+            ", ".join(f"{target.label} in {mode}" for target, mode in matched),
         )
 
         if action.delay_seconds > 0:
@@ -285,7 +319,7 @@ class ActionTriggerCoordinator:
                 """Execute the delayed action."""
                 self._pending_delays.pop(task_key, None)
                 self._hass.async_create_task(
-                    self._delayed_execute(action, context, current_mode),
+                    self._delayed_execute(action, context),
                     f"action_delay_exec_{task_key}",
                 )
 
@@ -297,18 +331,16 @@ class ActionTriggerCoordinator:
             unsub = async_call_later(self._hass, action.delay_seconds, delayed_callback)
             self._pending_delays[task_key] = unsub
         else:
-            # Execute immediately
-            await self._execute_action(action, context, current_mode)
+            await self._execute_action(action, context, matched)
 
     async def _delayed_execute(
-        self, action: AbodeAction, context: _SensorTriggerContext, current_mode: str
+        self, action: AbodeAction, context: _SensorTriggerContext
     ) -> None:
         """Execute an action after delay timer fires.
 
         Args:
             action: The action to execute
             context: Snapshot of sensor state captured at the moment of trigger
-            current_mode: The current alarm mode
         """
         # Re-check if action is still enabled
         current_action = await self._action_manager.async_get(action.id)
@@ -319,54 +351,77 @@ class ActionTriggerCoordinator:
             _LOGGER.debug("Action '%s' was disabled during delay", action.name)
             return
 
-        # Re-check alarm mode: the user may have disarmed (or otherwise
-        # changed mode) during the delay window, in which case the action
-        # no longer applies and firing now would surprise the user.
-        current_mode_now = self._get_current_mode()
-        if current_mode_now is None:
-            _LOGGER.debug(
-                "Alarm panel unavailable during delay; skipping action '%s'",
-                action.name,
-            )
-            return
-        if current_mode_now not in current_action.modes:
+        # A panel may have been disarmed (or otherwise changed mode) during the
+        # delay window; firing a target that no longer applies would surprise
+        # the user. The re-read action also carries any edit made meanwhile.
+        matched = matching_targets(self._hass, current_action)
+        if not matched:
             _LOGGER.info(
-                "Alarm mode changed (%s -> %s) during delay; skipping action '%s'",
-                current_mode,
-                current_mode_now,
+                "No target of action '%s' is in its panel's mode after the delay; "
+                "skipping",
                 action.name,
             )
             return
 
-        # Pass the freshly fetched current_action so any edits made during the
-        # delay window (e.g. updated alarm_entity_ids) take effect — the
-        # captured `action` reference may now be stale.
-        await self._execute_action(current_action, context, current_mode_now)
+        await self._execute_action(current_action, context, matched)
 
     async def _execute_action(
-        self, action: AbodeAction, context: _SensorTriggerContext, current_mode: str
+        self,
+        action: AbodeAction,
+        context: _SensorTriggerContext,
+        matched: list[tuple[ActionTarget, str]],
     ) -> None:
-        """Execute an action by triggering alarms.
+        """Arm each matched target's alarm and fire the event.
 
         Args:
             action: The action to execute
             context: Snapshot of sensor state captured at the moment of trigger
-            current_mode: The current alarm mode
+            matched: From `matching_targets`, in stored order
         """
         alarms_triggered: list[str] = []
         alarms_failed: list[str] = []
         alarm_failures: dict[str, str] = {}
+        matched_modes = {_pair(target): mode for target, mode in matched}
+        results: list[TargetResult] = []
 
-        for alarm_entity_id in action.alarm_entity_ids:
-            failure = await self.async_arm_alarm(alarm_entity_id, action.name)
-            if failure is None:
-                alarms_triggered.append(alarm_entity_id)
+        for target in action.targets:
+            panel_entity_id, panel_mode = _panel(self._hass, target.config_entry_id)
+            mode = matched_modes.get(_pair(target))
+            if mode is None:
+                results.append(
+                    TargetResult(target, panel_entity_id, panel_mode, "skipped")
+                )
+                continue
+            if target.alarm_type is None:
+                results.append(
+                    TargetResult(target, panel_entity_id, mode, "event_only")
+                )
+                continue
+            alarm_entity_id = alarm_switch_entity_id(
+                self._hass, target.config_entry_id, target.alarm_type
+            )
+            failure: str | None
+            if alarm_entity_id is None:
+                # No entity to key the failure by.
+                key, failure = target.label, "switch_not_found"
             else:
-                alarms_failed.append(alarm_entity_id)
-                alarm_failures[alarm_entity_id] = failure
+                key = alarm_entity_id
+                failure = await self.async_arm_alarm(alarm_entity_id, action.name)
+            if failure is None:
+                alarms_triggered.append(key)
+            else:
+                alarms_failed.append(key)
+                alarm_failures[key] = failure
+            results.append(
+                TargetResult(
+                    target, panel_entity_id, mode, "failed" if failure else "armed"
+                )
+            )
 
         outcome = _alarm_outcome(alarms_triggered, alarms_failed)
-        await self._action_manager.async_record_trigger(action.id, outcome)
+        await self._action_manager.async_record_trigger(
+            action.id, outcome, [result.as_event() for result in results]
+        )
 
         if alarms_failed:
             action_repair.async_raise_alarm_failed_issue(
@@ -384,7 +439,8 @@ class ActionTriggerCoordinator:
         await self._capture_and_fire(
             action=action,
             context=context,
-            current_mode=current_mode,
+            modes=[mode for _, mode in matched],
+            targets=results,
             alarms_triggered=alarms_triggered,
             alarms_failed=alarms_failed,
             alarm_failures=alarm_failures,
@@ -416,12 +472,9 @@ class ActionTriggerCoordinator:
         entity_candidates if e.available]`). Each case used to be recorded as a
         successful arm. All three are checked up front here.
         """
-        # `cv.entity_id` on the create/update schemas validates the *format*
-        # only, so a stored action can name `light.porch` and reach this point.
-        # `switch.turn_on` would then match no switch entity and return without
-        # raising — the same silent no-op as a missing entity. Checked here
-        # rather than in the schema so actions already in the store are covered
-        # too, not just new WebSocket input.
+        # Defensive: callers pass switches from `alarm_switch_entity_id`, but
+        # `switch.turn_on` on any other domain would return without raising —
+        # the same silent no-op as a missing entity.
         if alarm_entity_id.split(".")[0] != ALARM_SWITCH_DOMAIN:
             _LOGGER.error(
                 "Alarm entity %s for action '%s' is not in the switch domain — "
@@ -496,7 +549,8 @@ class ActionTriggerCoordinator:
         *,
         action: AbodeAction,
         context: _SensorTriggerContext,
-        current_mode: str,
+        modes: list[str],
+        targets: list[TargetResult],
         alarms_triggered: list[str],
         alarms_failed: list[str],
         alarm_failures: dict[str, str] | None = None,
@@ -506,18 +560,22 @@ class ActionTriggerCoordinator:
         """Resolve the co-located camera, optionally snapshot, and fire the event.
 
         Args:
+            modes: The matched targets' modes in stored order; the first is
+                the event's ``mode``.
             force_snapshot: When True, capture regardless of mode (used by the
                 debug fire_test_notification path so callers can exercise the
                 snapshot pipeline without arming the panel). When False, only
-                home/away modes trigger a capture.
+                a home/away match triggers a capture.
         """
+        current_mode = modes[0]
+        severity_mode = "away" if "away" in modes else current_mode
         camera_entity_id = snapshot.resolve_co_located_camera(
             self._hass, context.entity_id
         )
         snapshot_path: str | None = None
         snapshot_error: str | None = None
         should_capture = camera_entity_id is not None and (
-            force_snapshot or current_mode in ("home", "away")
+            force_snapshot or any(mode in ("home", "away") for mode in modes)
         )
         if should_capture and camera_entity_id is not None:
             fs_path, url = snapshot.build_snapshot_path(
@@ -547,7 +605,8 @@ class ActionTriggerCoordinator:
             if outcome is not None
             else _alarm_outcome(alarms_triggered, alarms_failed),
             "alarm_failures": alarm_failures or {},
-            "severity": _severity(alarms_triggered, alarms_failed, current_mode),
+            "severity": _severity(alarms_triggered, alarms_failed, severity_mode),
+            "targets": [result.as_event() for result in targets],
             "timestamp": datetime.now(UTC).isoformat(),
             # Sensor context captured at trigger time — not re-fetched here so
             # delayed actions carry the state that caused the trigger, not the
@@ -638,7 +697,16 @@ class ActionTriggerCoordinator:
         await self._capture_and_fire(
             action=action,
             context=context,
-            current_mode=mode,
+            modes=[mode],
+            targets=[
+                TargetResult(
+                    target,
+                    _panel(self._hass, target.config_entry_id)[0],
+                    mode,
+                    "event_only",
+                )
+                for target in action.targets
+            ],
             alarms_triggered=[],
             alarms_failed=[],
             force_snapshot=True,

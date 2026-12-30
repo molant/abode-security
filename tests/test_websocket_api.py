@@ -1,7 +1,10 @@
 """Tests for the WebSocket API module."""
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.abode_security.action_manager import (
     MAX_NAME_LENGTH,
@@ -11,8 +14,17 @@ from custom_components.abode_security.action_trigger import ActionTriggerCoordin
 from custom_components.abode_security.config_store import ConfigStore
 from custom_components.abode_security.const import CONTEXT_ID_PREFIX, DOMAIN
 from custom_components.abode_security.scheduling.mode_changer import HAModeChanger
+from custom_components.abode_security.shared_runtime import DATA_SHARED
 from custom_components.abode_security.websocket_api import (
     async_register_websocket_commands,
+)
+
+from .common import (
+    install_loaded_entry,
+    install_shared_runtime,
+    register_abode_panel,
+    register_alarm_switch,
+    target,
 )
 
 
@@ -34,28 +46,49 @@ async def config_store(hass):
 
 @pytest.fixture
 async def setup_websocket_api(hass, action_manager, config_store):
-    """Set up WebSocket API with ActionManager, ConfigStore, and ModeChanger in hass.data."""
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN]["action_manager"] = action_manager
-    hass.data[DOMAIN]["config_store"] = config_store
-    hass.data[DOMAIN]["config"] = config_store.get_config()
-    hass.data[DOMAIN]["mode_changer"] = HAModeChanger(hass)
+    """Set up WebSocket API with a shared runtime and one loaded account."""
     # `actions/test` arms alarms through the coordinator's verified helper
     # rather than its own copy of the service call, so the fixture has to
-    # provide one — as integration setup does in __init__.py.
-    hass.data[DOMAIN]["action_trigger"] = ActionTriggerCoordinator(hass, action_manager)
+    # provide one — as integration setup does in shared_runtime.py.
+    install_shared_runtime(
+        hass,
+        action_manager=action_manager,
+        config_store=config_store,
+        trigger=ActionTriggerCoordinator(hass, action_manager, config_store),
+    )
+    entry = install_loaded_entry(hass)
+    entry.runtime_data.mode_changer = HAModeChanger(hass, entry.entry_id)
+    register_abode_panel(hass, entry)
     async_register_websocket_commands(hass)
     return action_manager
 
 
+def _loaded_entry(hass):
+    """The one loaded account the fixture installs."""
+    (entry,) = hass.config_entries.async_loaded_entries(DOMAIN)
+    return entry
+
+
+def _alarm_target(
+    hass,
+    modes: list[str],
+    alarm_type: str = "PANIC",
+    entity_id: str = "switch.panic_alarm",
+) -> dict:
+    """Register the loaded account's ``alarm_type`` switch; return a target on it."""
+    entry = _loaded_entry(hass)
+    register_alarm_switch(hass, entry, alarm_type, entity_id=entity_id)
+    return target(entry.entry_id, alarm_type, modes=modes)
+
+
 def _get_manager(hass):
-    """Get ActionManager from hass.data."""
-    return hass.data[DOMAIN]["action_manager"]
+    """Get the shared ActionManager."""
+    return hass.data[DATA_SHARED].action_manager
 
 
 def _get_config_store(hass):
-    """Get ConfigStore from hass.data."""
-    return hass.data[DOMAIN]["config_store"]
+    """Get the shared ConfigStore."""
+    return hass.data[DATA_SHARED].config_store
 
 
 @pytest.mark.usefixtures("mock_abode", "setup_websocket_api")
@@ -78,9 +111,8 @@ class TestWebSocketActionsAPI:
         manager = _get_manager(hass)
         await manager.async_create(
             name="Test Action",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["home"])],
         )
 
         client = await hass_ws_client(hass)
@@ -98,9 +130,8 @@ class TestWebSocketActionsAPI:
         manager = _get_manager(hass)
         action = await manager.async_create(
             name="Test Action",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["home"])],
         )
 
         client = await hass_ws_client(hass)
@@ -142,9 +173,8 @@ class TestWebSocketActionsAPI:
                 "id": 1,
                 "type": "abode_security/actions/create",
                 "name": "New Action",
-                "modes": ["home"],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": ["switch.panic_alarm"],
+                "targets": [_alarm_target(hass, ["home"])],
             }
         )
         response = await client.receive_json()
@@ -154,6 +184,51 @@ class TestWebSocketActionsAPI:
         assert "id" in response["result"]
         assert response["result"]["enabled"] is True
 
+    async def test_ws_actions_create_with_targets_lists_them(
+        self, hass, hass_ws_client
+    ) -> None:
+        panic = _alarm_target(hass, ["away"])
+        event_only = target(_loaded_entry(hass).entry_id, None, modes=["home"])
+        client = await hass_ws_client(hass)
+        await client.send_json(
+            {
+                "id": 1,
+                "type": "abode_security/actions/create",
+                "name": "Two targets",
+                "sensor_entity_ids": ["binary_sensor.door"],
+                "targets": [panic, event_only],
+            }
+        )
+        assert (await client.receive_json())["success"]
+
+        await client.send_json({"id": 2, "type": "abode_security/actions/list"})
+        response = await client.receive_json()
+
+        (action,) = response["result"]["actions"]
+        assert action["targets"] == [panic, event_only]
+        assert "modes" not in action
+        assert "alarm_entity_ids" not in action
+
+    async def test_ws_actions_create_with_the_old_shape_is_a_schema_error(
+        self, hass, hass_ws_client
+    ) -> None:
+        client = await hass_ws_client(hass)
+        await client.send_json(
+            {
+                "id": 1,
+                "type": "abode_security/actions/create",
+                "name": "Old shape",
+                "sensor_entity_ids": ["binary_sensor.door"],
+                "modes": ["away"],
+                "alarm_entity_ids": [],
+            }
+        )
+        response = await client.receive_json()
+
+        assert not response["success"]
+        assert response["error"]["code"] == "invalid_format"
+        assert await _get_manager(hass).async_get_all() == []
+
     async def test_ws_actions_create_with_delay(self, hass, hass_ws_client) -> None:
         """Test creating an action with delay."""
         client = await hass_ws_client(hass)
@@ -162,9 +237,8 @@ class TestWebSocketActionsAPI:
                 "id": 1,
                 "type": "abode_security/actions/create",
                 "name": "Delayed Action",
-                "modes": ["away"],
                 "sensor_entity_ids": ["binary_sensor.motion"],
-                "alarm_entity_ids": ["switch.panic_alarm"],
+                "targets": [_alarm_target(hass, ["away"])],
                 "delay_seconds": 30,
             }
         )
@@ -189,9 +263,8 @@ class TestWebSocketActionsAPI:
                 "id": 1,
                 "type": "abode_security/actions/create",
                 "name": "Disabled at create",
-                "modes": ["home"],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": ["switch.panic_alarm"],
+                "targets": [_alarm_target(hass, ["home"])],
                 "enabled": False,
             }
         )
@@ -220,9 +293,8 @@ class TestWebSocketActionsAPI:
                     "id": msg_id,
                     "type": "abode_security/actions/create",
                     "name": bad_name,
-                    "modes": ["home"],
                     "sensor_entity_ids": ["binary_sensor.door"],
-                    "alarm_entity_ids": ["switch.panic_alarm"],
+                    "targets": [_alarm_target(hass, ["home"])],
                 }
             )
             response = await client.receive_json()
@@ -240,9 +312,8 @@ class TestWebSocketActionsAPI:
                 "id": 1,
                 "type": "abode_security/actions/create",
                 "name": "Test",
-                "modes": ["invalid_mode"],  # Invalid mode
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": ["switch.panic_alarm"],
+                "targets": [_alarm_target(hass, ["invalid_mode"])],  # Invalid mode
             }
         )
         response = await client.receive_json()
@@ -260,9 +331,8 @@ class TestWebSocketActionsAPI:
                 "id": 1,
                 "type": "abode_security/actions/create",
                 "name": "x" * (MAX_NAME_LENGTH + 1),
-                "modes": ["home"],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": ["switch.panic_alarm"],
+                "targets": [_alarm_target(hass, ["home"])],
             }
         )
         response = await client.receive_json()
@@ -271,7 +341,7 @@ class TestWebSocketActionsAPI:
         assert response["error"]["code"] == "invalid_format"
 
     async def test_ws_actions_create_too_many_modes(self, hass, hass_ws_client) -> None:
-        """Schema rejects mode lists larger than VALID_MODES.
+        """Schema rejects a target's mode list larger than VALID_MODES.
 
         VALID_MODES has 3 entries and the element validator already rejects
         unknown modes, so the only way to exceed the length cap is to include
@@ -283,9 +353,8 @@ class TestWebSocketActionsAPI:
                 "id": 1,
                 "type": "abode_security/actions/create",
                 "name": "Test",
-                "modes": ["home", "away", "standby", "home"],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": ["switch.panic_alarm"],
+                "targets": [_alarm_target(hass, ["home", "away", "standby", "home"])],
             }
         )
         response = await client.receive_json()
@@ -303,9 +372,8 @@ class TestWebSocketActionsAPI:
                 "id": 1,
                 "type": "abode_security/actions/create",
                 "name": "Test",
-                "modes": ["home"],
                 "sensor_entity_ids": [f"binary_sensor.door_{i}" for i in range(65)],
-                "alarm_entity_ids": ["switch.panic_alarm"],
+                "targets": [_alarm_target(hass, ["home"])],
             }
         )
         response = await client.receive_json()
@@ -328,9 +396,8 @@ class TestWebSocketActionsAPI:
                 "id": 1,
                 "type": "abode_security/actions/create",
                 "name": "Test",
-                "modes": ["home"],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": ["switch.panic_alarm"],
+                "targets": [_alarm_target(hass, ["home"])],
                 "delay_seconds": True,
             }
         )
@@ -342,16 +409,15 @@ class TestWebSocketActionsAPI:
     async def test_ws_actions_create_too_many_alarms(
         self, hass, hass_ws_client
     ) -> None:
-        """Schema rejects alarm_entity_ids lists longer than 16."""
+        """Schema rejects target lists longer than 8."""
         client = await hass_ws_client(hass)
         await client.send_json(
             {
                 "id": 1,
                 "type": "abode_security/actions/create",
                 "name": "Test",
-                "modes": ["home"],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": [f"switch.alarm_{i}" for i in range(17)],
+                "targets": [_alarm_target(hass, ["home"])] * 9,
             }
         )
         response = await client.receive_json()
@@ -366,9 +432,8 @@ class TestWebSocketActionsAPI:
         manager = _get_manager(hass)
         action = await manager.async_create(
             name="Original",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["home"])],
         )
 
         client = await hass_ws_client(hass)
@@ -415,9 +480,8 @@ class TestWebSocketActionsAPI:
         manager = _get_manager(hass)
         action = await manager.async_create(
             name="Original",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["home"])],
         )
 
         client = await hass_ws_client(hass)
@@ -440,9 +504,8 @@ class TestWebSocketActionsAPI:
         manager = _get_manager(hass)
         action = await manager.async_create(
             name="Original",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["home"])],
         )
 
         client = await hass_ws_client(hass)
@@ -466,9 +529,8 @@ class TestWebSocketActionsAPI:
         manager = _get_manager(hass)
         action = await manager.async_create(
             name="To Delete",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["home"])],
         )
 
         client = await hass_ws_client(hass)
@@ -509,9 +571,8 @@ class TestWebSocketActionsAPI:
         manager = _get_manager(hass)
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["home"])],
         )
         assert action.enabled is True
 
@@ -556,6 +617,27 @@ class TestWebSocketActionsAPI:
         assert not response["success"]
         assert response["error"]["code"] == "not_found"
 
+    async def test_ws_actions_toggle_refuses_an_action_with_no_targets(
+        self, hass, hass_ws_client
+    ) -> None:
+        """Its accounts were removed; enabling it is a validation error."""
+        manager = _get_manager(hass)
+        action = await manager.async_create(
+            name="Orphan",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[_alarm_target(hass, ["home"])],
+        )
+        await manager.async_drop_entry_targets(action.targets[0].config_entry_id)
+
+        client = await hass_ws_client(hass)
+        await client.send_json(
+            {"id": 1, "type": "abode_security/actions/toggle", "action_id": action.id}
+        )
+        response = await client.receive_json()
+
+        assert not response["success"]
+        assert response["error"]["code"] == "validation_error"
+
     # --- Test Action (Manual Trigger) ---
 
     async def test_ws_actions_test_reports_failure_as_a_protocol_error(
@@ -568,11 +650,11 @@ class TestWebSocketActionsAPI:
         saw nothing at all. Fail the call instead.
         """
         manager = _get_manager(hass)
+        # Registered (so create accepts it) but with no state: arming fails.
         action = await manager.async_create(
             name="Call the police",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.gone_missing"],
+            targets=[_alarm_target(hass, ["away"], entity_id="switch.gone_missing")],
         )
 
         client = await hass_ws_client(hass)
@@ -586,6 +668,61 @@ class TestWebSocketActionsAPI:
         assert "switch.gone_missing" in response["error"]["message"]
         assert "No alarm was raised" in response["error"]["message"]
 
+    async def test_ws_actions_test_reports_a_switch_disabled_after_save(
+        self, hass, hass_ws_client
+    ) -> None:
+        """A switch that no longer resolves fails under the target's label."""
+        manager = _get_manager(hass)
+        alarm = _alarm_target(hass, ["away"])
+        action = await manager.async_create(
+            name="Call the police",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[alarm],
+        )
+        er.async_get(hass).async_update_entity(
+            "switch.panic_alarm", disabled_by=er.RegistryEntryDisabler.USER
+        )
+
+        client = await hass_ws_client(hass)
+        await client.send_json(
+            {"id": 1, "type": "abode_security/actions/test", "action_id": action.id}
+        )
+        response = await client.receive_json()
+
+        assert response["success"] is False
+        assert response["error"]["code"] == "alarm_failed"
+        label = f"{alarm['config_entry_id']}:PANIC"
+        assert f"{label} (switch_not_found)" in response["error"]["message"]
+
+    async def test_ws_actions_test_skips_event_only_targets(
+        self, hass, hass_ws_client
+    ) -> None:
+        """Only alarm targets are fired; an event-only one has nothing to arm."""
+        calls = []
+
+        async def mock_turn_on(call) -> None:
+            calls.append(call.data["entity_id"])
+
+        hass.services.async_register("switch", "turn_on", mock_turn_on)
+        manager = _get_manager(hass)
+        alarm = _alarm_target(hass, ["away"])
+        hass.states.async_set("switch.panic_alarm", "off")
+        action = await manager.async_create(
+            name="Panic and notify",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[alarm, target(alarm["config_entry_id"], None, ["home"])],
+        )
+
+        client = await hass_ws_client(hass)
+        await client.send_json(
+            {"id": 1, "type": "abode_security/actions/test", "action_id": action.id}
+        )
+        response = await client.receive_json()
+
+        assert response["success"] is True
+        assert response["result"]["alarms_triggered"] == ["switch.panic_alarm"]
+        assert calls == ["switch.panic_alarm"]
+
     async def test_ws_actions_test_partial_failure_does_not_claim_total_failure(
         self, hass, hass_ws_client
     ) -> None:
@@ -596,20 +733,23 @@ class TestWebSocketActionsAPI:
         direction — and the operator needs to know what fired so they can
         dismiss it.
         """
+        manager = _get_manager(hass)
+        action = await manager.async_create(
+            name="Two alarms",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[
+                _alarm_target(hass, ["away"], "PANIC", "switch.works"),
+                _alarm_target(hass, ["away"], "SILENT_PANIC", "switch.gone_missing"),
+            ],
+        )
+
+        # After registration: an existing state would push the id to _2.
         hass.states.async_set("switch.works", "off")
 
         async def mock_service(_call):
             hass.states.async_set("switch.works", "on")
 
         hass.services.async_register("switch", "turn_on", mock_service)
-
-        manager = _get_manager(hass)
-        action = await manager.async_create(
-            name="Two alarms",
-            modes=["away"],
-            sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.works", "switch.gone_missing"],
-        )
 
         client = await hass_ws_client(hass)
         await client.send_json(
@@ -628,9 +768,8 @@ class TestWebSocketActionsAPI:
         manager = _get_manager(hass)
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["home"])],
         )
 
         # Create a mock switch entity so the service call can succeed
@@ -681,9 +820,11 @@ class TestWebSocketActionsAPI:
         manager = _get_manager(hass)
         action = await manager.async_create(
             name="Multi-alarm",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm", "switch.fire_alarm"],
+            targets=[
+                _alarm_target(hass, ["away"]),
+                _alarm_target(hass, ["away"], "MEDICAL", "switch.fire_alarm"),
+            ],
         )
 
         # Create mock switch entities
@@ -743,9 +884,8 @@ class TestWebSocketAdminGating:
                 "abode_security/actions/create",
                 {
                     "name": "x",
-                    "modes": ["home"],
                     "sensor_entity_ids": ["binary_sensor.door"],
-                    "alarm_entity_ids": ["switch.panic_alarm"],
+                    "targets": [target("any", "PANIC", modes=["home"])],
                 },
             ),
             ("abode_security/actions/update", {"action_id": "any"}),
@@ -885,15 +1025,13 @@ class TestWebSocketModesAPI:
         manager = _get_manager(hass)
         await manager.async_create(
             name="Home Action",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["home"])],
         )
         await manager.async_create(
             name="Away Action",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["away"])],
         )
 
         client = await hass_ws_client(hass)
@@ -911,6 +1049,34 @@ class TestWebSocketModesAPI:
         standby_mode = next(m for m in modes if m["id"] == "standby")
         assert standby_mode["action_count"] == 0
 
+    async def test_ws_modes_list_counts_only_this_accounts_targets(
+        self, hass, hass_ws_client
+    ) -> None:
+        """Another account's target is gated by its own panel, not this one."""
+        other = MockConfigEntry(domain=DOMAIN, entry_id="other-account")
+        other.add_to_hass(hass)
+        manager = _get_manager(hass)
+        await manager.async_create(
+            name="Other house, away",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[target("other-account", None, modes=["away"])],
+        )
+        await manager.async_create(
+            name="Both houses, home",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[
+                target("other-account", None, modes=["away"]),
+                target(_loaded_entry(hass).entry_id, None, modes=["home"]),
+            ],
+        )
+
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "abode_security/modes/list"})
+        response = await client.receive_json()
+
+        counts = {m["id"]: m["action_count"] for m in response["result"]["modes"]}
+        assert counts == {"standby": 0, "home": 1, "away": 0}
+
     async def test_ws_modes_list_disabled_action_count(
         self, hass, hass_ws_client
     ) -> None:
@@ -923,22 +1089,19 @@ class TestWebSocketModesAPI:
         manager = _get_manager(hass)
         await manager.async_create(
             name="Away Enabled",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["away"])],
         )
         await manager.async_create(
             name="Away Disabled",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["away"])],
             enabled=False,
         )
         await manager.async_create(
             name="Home Disabled",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.window"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[_alarm_target(hass, ["home"])],
             enabled=False,
         )
 
@@ -1156,6 +1319,7 @@ class TestWebSocketModesAPI:
             platform=DOMAIN,
             unique_id="abode-test-uid",
             suggested_object_id="house",  # → alarm_control_panel.house
+            config_entry=_loaded_entry(hass),
         )
         hass.states.async_set("alarm_control_panel.house", "disarmed")
 
@@ -1192,6 +1356,7 @@ class TestWebSocketModesAPI:
             platform=DOMAIN,
             unique_id="abode-test-uid-list",
             suggested_object_id="my_security_system",
+            config_entry=_loaded_entry(hass),
         )
         hass.states.async_set("alarm_control_panel.my_security_system", "armed_home")
 
@@ -1392,6 +1557,42 @@ class TestWebSocketSensorsAPI:
         assert response["success"]
         door = response["result"]["sensors"]["door"][0]
         assert door["area"] is None
+
+    async def test_ws_entities_sensors_source(self, hass, hass_ws_client) -> None:
+        """`source` is the entry title for our sensors, else the platform."""
+        entry = MockConfigEntry(domain=DOMAIN, title="Garage", data={})
+        entry.add_to_hass(hass)
+        entity_reg = er.async_get(hass)
+        entity_reg.async_get_or_create(
+            "binary_sensor",
+            DOMAIN,
+            "ours",
+            suggested_object_id="ours",
+            config_entry=entry,
+        )
+        entity_reg.async_get_or_create(
+            "binary_sensor", "zha", "theirs", suggested_object_id="theirs"
+        )
+        for entity_id in (
+            "binary_sensor.ours",
+            "binary_sensor.theirs",
+            "binary_sensor.unregistered",
+        ):
+            hass.states.async_set(entity_id, "off", {"device_class": "door"})
+
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "abode_security/entities/sensors"})
+        response = await client.receive_json()
+
+        assert response["success"]
+        sources = {
+            s["entity_id"]: s["source"] for s in response["result"]["sensors"]["door"]
+        }
+        assert sources == {
+            "binary_sensor.ours": "Garage",
+            "binary_sensor.theirs": "zha",
+            "binary_sensor.unregistered": "other",
+        }
 
     @pytest.mark.parametrize(
         "hider",
@@ -1797,9 +1998,43 @@ class TestWebSocketAlarmsAPI:
             platform=DOMAIN,
             unique_id=f"1-manual-alarm-{alarm_type}",
             suggested_object_id=object_id,
+            config_entry=_loaded_entry(hass),
         )
         hass.states.async_set(entry.entity_id, "off", {"friendly_name": name})
         return entry.entity_id
+
+    async def test_ws_entities_alarms_name_their_account(
+        self, hass, hass_ws_client
+    ) -> None:
+        """A target is (account, type), so the picker has to say which account."""
+        self._register_manual_alarm(hass, "panic", "abode_panic_alarm", "Panic")
+        account = _loaded_entry(hass)
+
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "abode_security/entities/alarms"})
+        response = await client.receive_json()
+
+        assert response["success"]
+        (alarm,) = response["result"]["alarms"]
+        assert alarm["config_entry_id"] == account.entry_id
+        assert alarm["account_title"] == account.title
+        assert alarm["type"] == "panic"
+
+    async def test_ws_entities_alarms_skips_a_switch_with_no_account(
+        self, hass, hass_ws_client
+    ) -> None:
+        er.async_get(hass).async_get_or_create(
+            domain="switch",
+            platform=DOMAIN,
+            unique_id="1-manual-alarm-panic",
+            suggested_object_id="orphan_panic_alarm",
+        )
+
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "abode_security/entities/alarms"})
+        response = await client.receive_json()
+
+        assert response["result"]["alarms"] == []
 
     async def test_ws_entities_alarms_filters_abode_alarms(
         self, hass, hass_ws_client
@@ -1887,6 +2122,7 @@ class TestWebSocketAlarmsAPI:
             platform=DOMAIN,
             unique_id="1-manual-alarm-medical",
             suggested_object_id="abode_alarm_medical_alarm",
+            config_entry=_loaded_entry(hass),
         )
         registry.async_update_entity(
             disabled.entity_id, disabled_by=er.RegistryEntryDisabler.USER
@@ -1897,6 +2133,7 @@ class TestWebSocketAlarmsAPI:
             platform=DOMAIN,
             unique_id="1-manual-alarm-silent_panic",
             suggested_object_id="abode_alarm_silent_panic_alarm",
+            config_entry=_loaded_entry(hass),
         )
         registry.async_update_entity(
             hidden.entity_id, hidden_by=er.RegistryEntryHider.USER
@@ -1984,6 +2221,7 @@ class TestWebSocketConfigAPI:
         assert response["result"]["debug_logging"] is True
         # The merge must not displace the existing config_store keys.
         assert "debounce_seconds" in response["result"]
+        assert response["result"]["snapshot_retention_days"] == 30
 
     async def test_ws_config_set(self, hass, hass_ws_client) -> None:
         """Test setting config value."""
@@ -2000,8 +2238,8 @@ class TestWebSocketConfigAPI:
         assert response["success"]
         assert response["result"]["debounce_seconds"] == 2.5
 
-        # Verify cached config is updated
-        assert hass.data[DOMAIN]["config"]["debounce_seconds"] == 2.5
+        # The coordinator reads the store, so the store must hold the new value
+        assert _get_config_store(hass).get_config()["debounce_seconds"] == 2.5
 
     async def test_ws_config_set_min_value(self, hass, hass_ws_client) -> None:
         """Test setting config to minimum value."""
@@ -2425,3 +2663,209 @@ class TestWebSocketCamerasAPI:
 
         assert not response["success"]
         assert response["error"]["code"] == "unauthorized"
+
+
+# --- Multi-account scoping ---
+
+# Every command that takes `entry_id`, with the smallest valid payload.
+_SCOPED_COMMANDS = [
+    ("abode_security/modes/list", {}),
+    ("abode_security/modes/set", {"mode_id": "home"}),
+    ("abode_security/schedules/list", {}),
+    ("abode_security/schedules/get", {"schedule_id": "x"}),
+    (
+        "abode_security/schedules/create",
+        {"weekdays": ["mon"], "arm_time": "22:00", "disarm_time": "06:00"},
+    ),
+    ("abode_security/schedules/update", {"schedule_id": "x", "enabled": False}),
+    ("abode_security/schedules/delete", {"schedule_id": "x"}),
+]
+
+
+def _account(
+    hass,
+    title: str,
+    username: str,
+    state: ConfigEntryState = ConfigEntryState.LOADED,
+) -> MockConfigEntry:
+    return install_loaded_entry(
+        hass,
+        state=state,
+        title=title,
+        data={CONF_USERNAME: username, CONF_PASSWORD: "secret"},
+    )
+
+
+async def _send(hass_ws_client, hass, msg_type: str, payload: dict) -> dict:
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": msg_type, **payload})
+    return await client.receive_json()
+
+
+@pytest.mark.usefixtures("mock_abode")
+class TestAccountsList:
+    @pytest.fixture(autouse=True)
+    def _register(self, hass) -> None:
+        async_register_websocket_commands(hass)
+
+    async def test_lists_every_account_sorted_by_title(
+        self, hass, hass_ws_client
+    ) -> None:
+        """Sorted ignoring case: "alpha cabin" comes before "Zeta house"."""
+        loaded = _account(hass, "Zeta house", "zeta@example.com")
+        retrying = _account(
+            hass, "alpha cabin", "alpha@example.com", ConfigEntryState.SETUP_RETRY
+        )
+        register_abode_panel(hass, loaded)
+        hass.states.async_set("alarm_control_panel.abode_alarm", "disarmed")
+
+        response = await _send(hass_ws_client, hass, "abode_security/accounts/list", {})
+
+        assert response["success"]
+        assert response["result"]["accounts"] == [
+            {
+                "config_entry_id": retrying.entry_id,
+                "title": "alpha cabin",
+                "username": "alpha@example.com",
+                "panel_entity_id": None,
+                "loaded": False,
+            },
+            {
+                "config_entry_id": loaded.entry_id,
+                "title": "Zeta house",
+                "username": "zeta@example.com",
+                "panel_entity_id": "alarm_control_panel.abode_alarm",
+                "loaded": True,
+            },
+        ]
+
+    async def test_non_admin_gets_no_usernames(
+        self, hass, hass_ws_client, hass_read_only_access_token
+    ) -> None:
+        _account(hass, "A", "a@example.com")
+        _account(hass, "B", "b@example.com", ConfigEntryState.NOT_LOADED)
+
+        client = await hass_ws_client(hass, hass_read_only_access_token)
+        await client.send_json({"id": 1, "type": "abode_security/accounts/list"})
+        response = await client.receive_json()
+
+        assert response["success"]
+        accounts = response["result"]["accounts"]
+        assert [a["title"] for a in accounts] == ["A", "B"]
+        assert all(a["username"] is None for a in accounts)
+
+
+@pytest.mark.usefixtures("mock_abode")
+class TestEntryScopedCommands:
+    @pytest.fixture(autouse=True)
+    def _register(self, hass) -> None:
+        async_register_websocket_commands(hass)
+
+    @pytest.mark.parametrize(("msg_type", "payload"), _SCOPED_COMMANDS)
+    async def test_omitted_entry_id_with_two_loaded_entries_is_entry_required(
+        self, hass, hass_ws_client, msg_type, payload
+    ) -> None:
+        _account(hass, "A", "a@example.com")
+        _account(hass, "B", "b@example.com")
+
+        response = await _send(hass_ws_client, hass, msg_type, payload)
+
+        assert not response["success"]
+        assert response["error"]["code"] == "entry_required"
+
+    @pytest.mark.parametrize(("msg_type", "payload"), _SCOPED_COMMANDS)
+    async def test_entry_id_of_another_integration_is_not_found(
+        self, hass, hass_ws_client, msg_type, payload
+    ) -> None:
+        _account(hass, "A", "a@example.com")
+        other = MockConfigEntry(domain="other_domain", state=ConfigEntryState.LOADED)
+        other.add_to_hass(hass)
+
+        response = await _send(
+            hass_ws_client, hass, msg_type, {**payload, "entry_id": other.entry_id}
+        )
+
+        assert not response["success"]
+        assert response["error"]["code"] == "not_found"
+
+    @pytest.mark.parametrize(("msg_type", "payload"), _SCOPED_COMMANDS)
+    async def test_entry_id_of_unloaded_account_is_not_found(
+        self, hass, hass_ws_client, msg_type, payload
+    ) -> None:
+        _account(hass, "A", "a@example.com")
+        retrying = _account(hass, "B", "b@example.com", ConfigEntryState.SETUP_RETRY)
+
+        response = await _send(
+            hass_ws_client, hass, msg_type, {**payload, "entry_id": retrying.entry_id}
+        )
+
+        assert not response["success"]
+        assert response["error"]["code"] == "not_found"
+
+    @pytest.mark.parametrize(("msg_type", "payload"), _SCOPED_COMMANDS)
+    async def test_omitted_entry_id_with_no_loaded_entry(
+        self, hass, hass_ws_client, msg_type, payload
+    ) -> None:
+        """not_ready, except modes/list, which answers with no panel."""
+        _account(hass, "A", "a@example.com", ConfigEntryState.SETUP_RETRY)
+
+        response = await _send(hass_ws_client, hass, msg_type, payload)
+
+        if msg_type == "abode_security/modes/list":
+            assert response["success"]
+            assert response["result"]["panel_entity_id"] is None
+        else:
+            assert not response["success"]
+            assert response["error"]["code"] == "not_ready"
+
+    async def test_modes_list_reads_the_addressed_accounts_panel(
+        self, hass, hass_ws_client
+    ) -> None:
+        a = _account(hass, "A", "a@example.com")
+        b = _account(hass, "B", "b@example.com")
+        register_abode_panel(hass, a, "alarm_control_panel.abode_alarm")
+        register_abode_panel(hass, b, "alarm_control_panel.abode_alarm_b")
+        hass.states.async_set("alarm_control_panel.abode_alarm", "disarmed")
+        hass.states.async_set("alarm_control_panel.abode_alarm_b", "armed_away")
+
+        response = await _send(
+            hass_ws_client,
+            hass,
+            "abode_security/modes/list",
+            {"entry_id": b.entry_id},
+        )
+
+        assert response["success"]
+        result = response["result"]
+        assert result["panel_entity_id"] == "alarm_control_panel.abode_alarm_b"
+        assert [m["id"] for m in result["modes"] if m["active"]] == ["away"]
+
+    async def test_modes_set_uses_the_addressed_accounts_mode_changer(
+        self, hass, hass_ws_client
+    ) -> None:
+        a = _account(hass, "A", "a@example.com")
+        b = _account(hass, "B", "b@example.com")
+        for entry, object_id in ((a, "abode_alarm"), (b, "abode_alarm_b")):
+            register_abode_panel(hass, entry, f"alarm_control_panel.{object_id}")
+            hass.states.async_set(f"alarm_control_panel.{object_id}", "disarmed")
+            entry.runtime_data.mode_changer = HAModeChanger(hass, entry.entry_id)
+        calls = []
+
+        async def mock_service(call):
+            calls.append(call)
+
+        hass.services.async_register(
+            "alarm_control_panel", "alarm_arm_home", mock_service
+        )
+
+        response = await _send(
+            hass_ws_client,
+            hass,
+            "abode_security/modes/set",
+            {"mode_id": "home", "entry_id": b.entry_id},
+        )
+
+        assert response["success"]
+        assert [c.data["entity_id"] for c in calls] == [
+            "alarm_control_panel.abode_alarm_b"
+        ]

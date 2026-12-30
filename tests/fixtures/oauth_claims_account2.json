@@ -1,0 +1,5 @@
+{
+  "token_type": "Bearer",
+  "access_token": "secondaccountoauthtoken",
+  "expires_in": 3600
+}

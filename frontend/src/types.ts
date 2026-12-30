@@ -72,13 +72,33 @@ export function isUnavailableState(state: string): boolean {
 export const MODES = ['standby', 'home', 'away'] as const;
 export type Mode = (typeof MODES)[number];
 
+// The alarm types an action can raise; the backend accepts only upper-case.
+export type AlarmType = 'PANIC' | 'SILENT_PANIC' | 'MEDICAL';
+
+// One account an action acts on: its alarm (null = event only) and the
+// modes of that account's panel in which it fires.
+export interface ActionTarget {
+  config_entry_id: string;
+  alarm_type: AlarmType | null;
+  modes: Mode[];
+}
+
+// An `abode_security/accounts/list` item.
+export interface Account {
+  config_entry_id: string;
+  title: string;
+  username: string | null;
+  panel_entity_id: string | null;
+  loaded: boolean;
+}
+
 // Action types
 export interface AbodeAction {
   id: string;
   name: string;
-  modes: Mode[];
   sensor_entity_ids: string[];
-  alarm_entity_ids: string[];
+  // Empty only for a disabled action whose accounts were all removed.
+  targets: ActionTarget[];
   enabled: boolean;
   delay_seconds: number;
   last_triggered: string | null;
@@ -86,6 +106,55 @@ export interface AbodeAction {
   // Alarm outcome of the most recent execution. Optional: older backends
   // don't send it, and an action that has never fired has none.
   last_outcome?: AlarmOutcome | null;
+  // What each target did in that execution; optional like last_outcome.
+  last_targets?: TargetResult[] | null;
+}
+
+// One target's part in an action's last run.
+export interface TargetResult {
+  config_entry_id: string;
+  // The panel's mode at the time, null if it was not known.
+  mode: Mode | null;
+  alarm_type: AlarmType | null;
+  // "skipped": its panel was not in one of the target's modes.
+  outcome: 'armed' | 'failed' | 'event_only' | 'skipped';
+}
+
+// Mirrors the backend's MAX_TARGETS (const.py).
+export const MAX_TARGETS = 8;
+
+export const ALARM_LABELS: Record<AlarmType, string> = {
+  PANIC: 'Panic',
+  SILENT_PANIC: 'Silent panic',
+  MEDICAL: 'Medical',
+};
+
+export const MODE_LABELS: Record<Mode, string> = {
+  standby: 'Standby',
+  home: 'Home',
+  away: 'Away',
+};
+
+function alarmLabel(alarmType: AlarmType | null): string {
+  return alarmType ? ALARM_LABELS[alarmType] : 'Event only';
+}
+
+// "<alarm or Event only> · <modes>", the part of a target's label after
+// its account.
+export function targetSummary(target: ActionTarget): string {
+  const modes = MODES.filter((m) => target.modes.includes(m))
+    .map((m) => MODE_LABELS[m])
+    .join(', ');
+  return `${alarmLabel(target.alarm_type)} · ${modes}`;
+}
+
+// The same part of a last-run result's label.
+export function targetResultSummary(result: TargetResult): string {
+  const alarm = alarmLabel(result.alarm_type);
+  if (result.outcome === 'failed') return `${alarm} failed`;
+  if (result.outcome !== 'skipped') return alarm;
+  const reason = result.mode ? `in ${MODE_LABELS[result.mode]}` : 'panel mode unknown';
+  return `${alarm} skipped: ${reason}`;
 }
 
 // "armed"  — every configured alarm was raised
@@ -115,6 +184,9 @@ export interface SensorEntity {
   // Falls back to the device's area on the backend; `null` when neither is
   // set. Older backends predating #120 may omit this entirely, hence optional.
   area?: string | null;
+  // Entry title for this integration's sensors, else the registry platform
+  // (e.g. "zha"), else "other".
+  source?: string;
 }
 
 // Backend keys sensors by Home Assistant `device_class`, which is open-ended
@@ -154,12 +226,6 @@ export const SENSOR_CATEGORIES = [
   'other',
 ] as const;
 export type SensorCategory = (typeof SENSOR_CATEGORIES)[number];
-
-export interface AlarmEntity {
-  entity_id: string;
-  name: string;
-  type: string;
-}
 
 export interface AbodeCamera {
   entity_id: string;

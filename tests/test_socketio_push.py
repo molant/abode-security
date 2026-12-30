@@ -49,8 +49,10 @@ from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.abode_security import DOMAIN
 from custom_components.abode_security.const import CONF_POLLING
+from custom_components.abode_security.shared_runtime import DATA_SHARED
 
-from .test_constants import ALARM_ENTITY_ID, AUTOMATION_UID
+from .common import target
+from .test_constants import ALARM_ENTITY_ID, AUTOMATION_ABODE_ID
 
 FRONT_DOOR_DEVICE_ID = "RF:01430030"
 FRONT_DOOR_ENTITY_ID = "binary_sensor.front_door"
@@ -337,7 +339,7 @@ async def test_automation_push_invokes_automation_edit_callbacks(
             mock_url,
             "com.goabode.automation",
             {
-                "id": AUTOMATION_UID,
+                "id": AUTOMATION_ABODE_ID,
                 "event_type": "Automation",
                 "event_name": "Test automation edited",
             },
@@ -348,7 +350,7 @@ async def test_automation_push_invokes_automation_edit_callbacks(
             lambda: len(captured) >= 1,
             message="AUTOMATION_EDIT callback never fired",
         )
-        assert captured[0]["id"] == AUTOMATION_UID
+        assert captured[0]["id"] == AUTOMATION_ABODE_ID
 
 
 # ---------------------------------------------------------------------------
@@ -572,14 +574,13 @@ async def test_close_is_inert_but_reopen_still_triggers(
             "abode_security.action_triggered", lambda e: events.append(e)
         )
 
-        # Notification-only action so the assertion is about the trigger
+        # Event-only target so the assertion is about the trigger
         # decision, not about arming a switch.
-        manager = hass.data[DOMAIN]["action_manager"]
+        manager = hass.data[DATA_SHARED].action_manager
         action = await manager.async_create(
             name="Front window while home",
-            modes=["home"],
+            targets=[target(config_entry.entry_id, None, ["home"])],
             sensor_entity_ids=[FRONT_DOOR_ENTITY_ID],
-            alarm_entity_ids=[],
         )
 
         # 1. Window opened while the system is still disarmed.
