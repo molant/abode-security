@@ -113,7 +113,7 @@ Runtime state is split in two:
 
 `async_setup_entry` calls `async_acquire_shared`, which builds the runtime on first use and otherwise adds the entry's id. Every teardown path ends in `async_release_shared`, which removes the id; the release that empties the set stops the coordinator, cancels the purge timer and drops `DATA_SHARED`. The stop and the cancel go through `_async_teardown_step` / `_teardown_step`, so one failure cannot skip the rest. Both functions hold `DATA_SHARED_LOCK`, so two entries set up concurrently build one runtime, and a release cannot tear it down while an acquire is part-way through building it. Releasing an id that holds no reference is a no-op, which keeps the teardown helper idempotent.
 
-Readers of shared objects (`websocket_api`, `services`) use `hass.data.get(DATA_SHARED)` and treat `None` as "not loaded". Readers of per-account objects that have no entry to go on (the schedules and mode-changer WebSocket commands) use `helpers.sole_loaded_system`, which answers only when exactly one entry is loaded. The frontend registration keys (`DATA_FRONTEND_REGISTERED`, `DATA_FRONTEND_LOCK`) stay separate top-level keys, so dropping the shared runtime cannot reset them.
+Readers of shared objects (`websocket_api`, `services`) use `hass.data.get(DATA_SHARED)` and treat `None` as "not loaded". The schedules and modes WebSocket commands read a per-account object from the entry `helpers.resolve_entry` picks (see [WebSocket API](#websocket-api-websocket_apipy)). The frontend registration keys (`DATA_FRONTEND_REGISTERED`, `DATA_FRONTEND_LOCK`) stay separate top-level keys, so dropping the shared runtime cannot reset them.
 
 `MigrationsStore` (`.storage/abode_security_migrations`, `{"done": [...]}`) records one-shot storage migrations so each runs once per instance, whichever account loads first: `schedules` (the legacy schedules file imported into the first account's store) and `retention` (the creating entry's legacy retention option copied into the `ConfigStore`). Malformed data is treated as empty. Its `lock` serializes the schedules import across accounts loading at once.
 
@@ -426,7 +426,7 @@ Frontend-facing command registry. All commands namespaced `abode_security/*`:
 
 - **Actions CRUD**: `actions/{list,get,create,update,delete,toggle,test}`
 - **Schedules CRUD**: `schedules/{list,get,create,update,delete}` (Phase 1; runtime in Phase 3)
-- **Entity queries**: `entities/sensors`, `entities/alarms`, `entities/cameras`, `modes/list`
+- **Entity queries**: `entities/sensors`, `entities/alarms`, `entities/cameras`, `modes/list`, `accounts/list`
 - **Config**: `config/{get,set}` (debounce, etc.)
 
 Mutating commands (`create`, `update`, `delete`, `toggle`, `config/set`) require admin. `test` directly invokes an alarm trigger without persisting, for form validation.

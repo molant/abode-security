@@ -93,20 +93,20 @@ New command, not admin (same level as `modes/list`):
 ]}   # sorted by title; includes entries that are not loaded (loaded: false)
 ```
 
-- [ ] Register `accounts/list` in `async_register_websocket_commands`. `username` comes from `entry.data[CONF_USERNAME]` when `connection.user.is_admin`, else `None` (README → Authorization). Test: a non-admin connection gets `username: None` for every account. `panel_entity_id` comes from `find_abode_alarm_panel(hass, entry_id)`.
-- [ ] Add optional `vol.Optional("entry_id"): str` to `modes/list`, `modes/set`, and every `schedules/*` command (`list`, `get`, `create`, `update`, `delete`). Resolve with `resolve_entry`. Errors, sent with `connection.send_error`:
+- [x] Register `accounts/list` in `async_register_websocket_commands`. `username` comes from `entry.data[CONF_USERNAME]` when `connection.user.is_admin`, else `None` (README → Authorization). Test: a non-admin connection gets `username: None` for every account. `panel_entity_id` comes from `find_abode_alarm_panel(hass, entry_id)`.
+- [x] Add optional `vol.Optional("entry_id"): str` to `modes/list`, `modes/set`, and every `schedules/*` command (`list`, `get`, `create`, `update`, `delete`). Resolve with `resolve_entry`. Errors, sent with `connection.send_error`:
   - id given but not a loaded `abode_security` entry → `"not_found"`
   - id omitted and more than one entry loaded → `"entry_required"`
   - id omitted and none loaded → today's response: `schedules/*` and `modes/set` send `not_ready`; `modes/list` sends its result with `panel_entity_id: null`
-- [ ] `modes/list` uses the resolved entry's panel for `panel_entity_id` and the active mode. Action counts stay as today; Phase 4 makes them per account.
-- [ ] Remove the "sole loaded entry" fallbacks added to `_get_schedule_manager` / `_get_mode_changer` in Phase 2. They now take the resolved entry and read its `runtime_data`.
-- [ ] The frontend is unchanged in this phase. It sends no `entry_id`, which resolves to the sole account.
+- [x] `modes/list` uses the resolved entry's panel for `panel_entity_id` and the active mode. Action counts stay as today; Phase 4 makes them per account.
+- [x] Remove the "sole loaded entry" fallbacks added to `_get_schedule_manager` / `_get_mode_changer` in Phase 2. They now take the resolved entry and read its `runtime_data`.
+- [x] The frontend is unchanged in this phase. It sends no `entry_id`, which resolves to the sole account.
 
 #### Tests
-- [ ] `accounts/list` with two entries (one loaded, one not) returns both, sorted by title, with `loaded` set correctly.
-- [ ] `schedules/create` with `entry_id=B` stores the pair in B's store and not A's (inspect both managers' `get_all()`).
-- [ ] Each scoped command: omitted `entry_id` with two loaded entries returns `entry_required`. A non-abode entry id returns `not_found`. Omitted `entry_id` with zero loaded entries returns `not_ready` (or, for `modes/list`, a result with `panel_entity_id: null`). Parametrize over the command list so a forgotten command fails.
-- [ ] Omitted `entry_id` with one loaded entry behaves as before. The existing tests prove it; they must pass without adding `entry_id`.
+- [x] `accounts/list` with two entries (one loaded, one not) returns both, sorted by title, with `loaded` set correctly.
+- [x] `schedules/create` with `entry_id=B` stores the pair in B's store and not A's (inspect both managers' `get_all()`).
+- [x] Each scoped command: omitted `entry_id` with two loaded entries returns `entry_required`. A non-abode entry id returns `not_found`. Omitted `entry_id` with zero loaded entries returns `not_ready` (or, for `modes/list`, a result with `panel_entity_id: null`). Parametrize over the command list so a forgotten command fails.
+- [x] Omitted `entry_id` with one loaded entry behaves as before. The existing tests prove it; they must pass without adding `entry_id`.
 
 ### Sub-Phase C: Docs
 
