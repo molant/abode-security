@@ -1,5 +1,5 @@
 ---
-status: pending
+status: done
 ---
 
 # Phase 7: Second mock account
@@ -86,8 +86,8 @@ CLAUDE.md                        # update (ALREADY EXISTS): mock creds line list
 
 - [x] `./scripts/check.sh`: zero errors. Read the whole output.
 - [x] `uv run pytest -m integration`: the new tests pass, and nothing else regresses compared with the baseline. (133 passed with `MOCK_SERVER_URL=http://localhost:<port>`. The baseline's 8 `test_socketio_push.py` failures came from pointing it at `127.0.0.1`: aiohttp's cookie jar drops cookies from IP hosts, so Socket.IO never got a `SESSION`.)
-- [ ] `docker compose up -d --build mock-abode` still starts the mock (CI's integration job builds it this way), and `python tests/mock_server/main.py` still starts it Docker-free. (Docker-free start checked locally; the Docker build waits for the PR's CI integration job, as there is no Docker locally.)
-- [ ] Mark `status: done` only after all of the above pass.
+- [x] `docker compose up -d --build mock-abode` still starts the mock (CI's integration job builds it this way), and `python tests/mock_server/main.py` still starts it Docker-free. (Docker-free start checked locally; the Docker build passed in the PR's CI integration job.)
+- [x] Mark `status: done` only after all of the above pass.
 
 ## Constraints
 
