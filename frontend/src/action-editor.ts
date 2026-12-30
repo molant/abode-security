@@ -3,15 +3,33 @@ import { customElement, property, state } from 'lit/decorators.js';
 import type {
   HomeAssistant,
   AbodeAction,
+  ActionTarget,
+  AlarmType,
   Mode,
   SensorsByCategory,
   SensorEntity,
   AlarmEntity,
 } from './types';
 import { MODES, getEntityState, isUnavailableState } from './types';
-import { fetchSensors, fetchAlarms, createAction, updateAction, wsErrorMessage } from './api';
+import {
+  fetchSensors,
+  fetchAlarms,
+  fetchAccounts,
+  createAction,
+  updateAction,
+  wsErrorMessage,
+} from './api';
 import './abode-modal';
 import { themedFormControls } from './form-controls';
+
+// "SILENT_PANIC" → "Silent Panic".
+function alarmTypeLabel(type: AlarmType): string {
+  return type
+    .toLowerCase()
+    .split('_')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
 
 // "Toggle membership of `value` in a string array" — pure, no `this` access,
 // so it lives at module scope rather than as a static method. Returns a new
@@ -159,6 +177,11 @@ export class ActionEditor extends LitElement {
   // notification-only is the single most dangerous thing this editor can
   // produce, so it takes an explicit acknowledgement.
   @state() private _confirmNotificationOnly = false;
+  // Whether the user picked or cleared an alarm. Until then, an edited
+  // action keeps its stored alarm even if `entities/alarms` doesn't list
+  // that switch (disabled, or its account not loaded), rather than turning
+  // into a notification-only action on save.
+  @state() private _alarmTouched = false;
   // Sensor categories collapse by default to keep the form scannable
   // (#113). Edit mode seeds this with categories that already contain
   // selected sensors so the user can see what they've picked.
@@ -627,6 +650,7 @@ export class ActionEditor extends LitElement {
     // initializer would suffice, but resetting here keeps the guard correct
     // if that ever becomes a persistent element toggled by an attribute.
     this._confirmNotificationOnly = false;
+    this._alarmTouched = false;
     // Populate from `this.action` synchronously *before* the async load so a
     // disconnect mid-fetch can't mutate _name/_modes/etc. on a detached
     // element. _populateForm only depends on the `action` prop, not on the
@@ -661,6 +685,7 @@ export class ActionEditor extends LitElement {
       if (signal.aborted) return;
       this._sensors = sensors;
       this._alarms = alarms;
+      if (this.action) this._selectFirstTargetAlarm();
       // Editing an action: auto-expand categories that contain at least
       // one already-selected sensor so the user can immediately see and
       // adjust their existing picks (#113). New actions stay fully
@@ -682,18 +707,52 @@ export class ActionEditor extends LitElement {
     }
   }
 
+  // This editor shows only the action's first target; the rest are kept on
+  // save. Phase 8 of #325 replaces it with a per-target editor.
   private _populateForm() {
     if (!this.action) return;
     this._name = this.action.name;
-    this._modes = [...this.action.modes];
+    this._modes = [...(this.action.targets[0]?.modes ?? [])];
     this._delaySeconds = this.action.delay_seconds;
     this._selectedSensors = [...this.action.sensor_entity_ids];
-    // Single-select for alarms now. Backend still accepts an array
-    // and existing storage may legitimately hold >1 alarm from before
-    // the UI restriction (the Abode timeline only meaningfully fires
-    // one alarm at a time anyway). Show the first one as selected;
-    // on save we persist only that one — a lazy migration on edit.
-    this._selectedAlarms = this.action.alarm_entity_ids.slice(0, 1);
+  }
+
+  // Needs the alarm list, so it runs once that has loaded.
+  private _selectFirstTargetAlarm() {
+    const first = this.action?.targets[0];
+    const alarm = this._alarms.find(
+      (a) =>
+        a.config_entry_id === first?.config_entry_id && a.type.toUpperCase() === first.alarm_type,
+    );
+    this._selectedAlarms = alarm ? [alarm.entity_id] : [];
+  }
+
+  // The first target, when it has an alarm the picker could not show and
+  // the user has not changed the alarm choice; see `_alarmTouched`.
+  private _storedAlarmTarget(): ActionTarget | null {
+    const first = this.action?.targets[0];
+    const unshown = this._selectedAlarms.length === 0 && !this._alarmTouched;
+    return unshown && first?.alarm_type ? first : null;
+  }
+
+  // The first target as the form now describes it; null when no account
+  // can be named (nothing selected, nothing to edit, no account loaded).
+  private async _editedTarget(): Promise<ActionTarget | null> {
+    const alarm = this._alarms.find((a) => a.entity_id === this._selectedAlarms[0]);
+    if (alarm) {
+      return {
+        config_entry_id: alarm.config_entry_id,
+        // entities/alarms sends the type lower-case; the backend wants upper.
+        alarm_type: alarm.type.toUpperCase() as AlarmType,
+        modes: this._modes,
+      };
+    }
+    const stored = this._storedAlarmTarget();
+    if (stored) return { ...stored, modes: this._modes };
+    const accountId =
+      this.action?.targets[0]?.config_entry_id ??
+      (await fetchAccounts(this.hass)).find((a) => a.loaded)?.config_entry_id;
+    return accountId ? { config_entry_id: accountId, alarm_type: null, modes: this._modes } : null;
   }
 
   private _toggleMode(mode: Mode) {
@@ -724,20 +783,18 @@ export class ActionEditor extends LitElement {
     );
   }
 
-  // Single-select replacement for the old toggle. Stays on the
-  // `_selectedAlarms: string[]` shape (length 0 or 1) so the save
-  // payload still matches the existing `alarm_entity_ids: string[]`
-  // schema — no backend migration needed.
+  // Single-select: `_selectedAlarms` holds zero or one entity_id.
   private _selectAlarm(entityId: string) {
     this._selectedAlarms = [entityId];
+    this._alarmTouched = true;
     this._clearError('alarms');
   }
 
-  // Notification-only mode — clears the alarm selection. Saves with
-  // alarm_entity_ids=[] so _execute_action skips switch.turn_on and just
-  // fires the abode_security.action_triggered event.
+  // Notification-only mode — clears the alarm selection. Saves an event-only
+  // target, which fires abode_security.action_triggered without a switch.
   private _clearAlarmSelection() {
     this._selectedAlarms = [];
+    this._alarmTouched = true;
     // Re-arm the confirmation: switching back to notification-only after
     // having picked an alarm is exactly the change worth double-checking.
     this._confirmNotificationOnly = false;
@@ -829,19 +886,31 @@ export class ActionEditor extends LitElement {
     // Notification-only is a legitimate configuration, but it must be a
     // deliberate one: confirm before the first save, then remember the
     // acknowledgement for this editing session.
-    if (this._selectedAlarms.length === 0 && !this._confirmNotificationOnly) {
+    if (
+      this._selectedAlarms.length === 0 &&
+      !this._storedAlarmTarget() &&
+      !this._confirmNotificationOnly
+    ) {
       this._confirmNotificationOnly = true;
       return;
     }
 
     this._saving = true;
     try {
+      const edited = await this._editedTarget();
+      if (!edited) {
+        this._errors = { ...this._errors, form: 'No Abode account is loaded' };
+        return;
+      }
+      // The backend rejects a repeated (account, alarm) pair; the edit wins.
+      const rest = (this.action?.targets.slice(1) ?? []).filter(
+        (t) => t.config_entry_id !== edited.config_entry_id || t.alarm_type !== edited.alarm_type,
+      );
       const data = {
         name: this._name.trim(),
-        modes: this._modes,
         delay_seconds: this._delaySeconds,
         sensor_entity_ids: this._selectedSensors,
-        alarm_entity_ids: this._selectedAlarms,
+        targets: [edited, ...rest],
       };
 
       if (this.action) {
@@ -1208,7 +1277,8 @@ export class ActionEditor extends LitElement {
   }
 
   private _renderAlarmSelection() {
-    if (this._alarms.length === 0) {
+    const stored = this._storedAlarmTarget();
+    if (this._alarms.length === 0 && !stored) {
       return html`<div class="loading">No alarms available</div>`;
     }
 
@@ -1235,11 +1305,19 @@ export class ActionEditor extends LitElement {
             type="radio"
             name="abode-action-alarm"
             value=""
-            .checked=${this._selectedAlarms.length === 0}
+            .checked=${this._selectedAlarms.length === 0 && !stored}
             @change=${() => this._clearAlarmSelection()}
           />
           None (notification only)
         </label>
+        ${stored?.alarm_type
+          ? html`
+              <label class="unlisted-alarm">
+                <input type="radio" name="abode-action-alarm" value="" .checked=${true} />
+                ${alarmTypeLabel(stored.alarm_type)} (switch not available)
+              </label>
+            `
+          : nothing}
         ${displayAlarms.map(
           (alarm) => html`
             <label>

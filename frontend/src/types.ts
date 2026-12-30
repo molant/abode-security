@@ -72,13 +72,33 @@ export function isUnavailableState(state: string): boolean {
 export const MODES = ['standby', 'home', 'away'] as const;
 export type Mode = (typeof MODES)[number];
 
+// The alarm types an action can raise; the backend accepts only upper-case.
+export type AlarmType = 'PANIC' | 'SILENT_PANIC' | 'MEDICAL';
+
+// One account an action acts on: its alarm (null = event only) and the
+// modes of that account's panel in which it fires.
+export interface ActionTarget {
+  config_entry_id: string;
+  alarm_type: AlarmType | null;
+  modes: Mode[];
+}
+
+// An `abode_security/accounts/list` item.
+export interface Account {
+  config_entry_id: string;
+  title: string;
+  username: string | null;
+  panel_entity_id: string | null;
+  loaded: boolean;
+}
+
 // Action types
 export interface AbodeAction {
   id: string;
   name: string;
-  modes: Mode[];
   sensor_entity_ids: string[];
-  alarm_entity_ids: string[];
+  // Empty only for a disabled action whose accounts were all removed.
+  targets: ActionTarget[];
   enabled: boolean;
   delay_seconds: number;
   last_triggered: string | null;
@@ -86,6 +106,11 @@ export interface AbodeAction {
   // Alarm outcome of the most recent execution. Optional: older backends
   // don't send it, and an action that has never fired has none.
   last_outcome?: AlarmOutcome | null;
+}
+
+// Every mode any of the action's targets fires in, in MODES order.
+export function actionModes(action: AbodeAction): Mode[] {
+  return MODES.filter((mode) => action.targets.some((t) => t.modes.includes(mode)));
 }
 
 // "armed"  — every configured alarm was raised
@@ -158,7 +183,10 @@ export type SensorCategory = (typeof SENSOR_CATEGORIES)[number];
 export interface AlarmEntity {
   entity_id: string;
   name: string;
+  // Lower-case, e.g. "panic".
   type: string;
+  config_entry_id: string;
+  account_title: string;
 }
 
 export interface AbodeCamera {

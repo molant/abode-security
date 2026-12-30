@@ -150,9 +150,8 @@ describe('ModesTab', () => {
         {
           id: 'a1',
           name: 'Call the police',
-          modes: ['away'],
           sensor_entity_ids: [],
-          alarm_entity_ids: [],
+          targets: [{ config_entry_id: 'entry-1', alarm_type: null, modes: ['away'] }],
           enabled: false,
           delay_seconds: 0,
           last_triggered: null,

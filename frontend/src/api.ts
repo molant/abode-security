@@ -4,6 +4,7 @@
 
 import type {
   HomeAssistant,
+  Account,
   AbodeAction,
   AbodeCamera,
   AbodeMode,
@@ -94,6 +95,16 @@ export async function fetchAlarms(hass: HomeAssistant): Promise<AlarmEntity[]> {
     type: 'abode_security/entities/alarms',
   });
   return response.alarms;
+}
+
+/**
+ * Fetch every Abode account, loaded or not.
+ */
+export async function fetchAccounts(hass: HomeAssistant): Promise<Account[]> {
+  const response = await hass.callWS<{ accounts: Account[] }>({
+    type: 'abode_security/accounts/list',
+  });
+  return response.accounts;
 }
 
 /**

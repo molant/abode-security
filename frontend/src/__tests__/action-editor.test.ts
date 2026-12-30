@@ -9,12 +9,13 @@ import { aTimeout, expect, fixture, html } from '@open-wc/testing';
 
 import '../action-editor.js';
 import type { ActionEditor } from '../action-editor.js';
-import type { HomeAssistant, SensorEntity } from '../types.js';
+import type { AbodeAction, HomeAssistant, SensorEntity } from '../types.js';
 import {
   createMockHass,
   createMockAction,
   createMockSensors,
   createMockAlarms,
+  createMockAccounts,
   elementUpdated,
   setState,
 } from './test-helpers.js';
@@ -548,7 +549,7 @@ describe('ActionEditor', () => {
 
       const action = createMockAction({
         name: 'Pre-existing',
-        modes: ['away', 'home'],
+        targets: [{ config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['away', 'home'] }],
         delay_seconds: 30,
       });
 
@@ -896,6 +897,9 @@ describe('ActionEditor', () => {
             onCreate();
             return Promise.resolve({ id: 'new-id' });
           }
+          if (params.type === 'abode_security/accounts/list') {
+            return Promise.resolve({ accounts: createMockAccounts() });
+          }
           return Promise.resolve({ success: true });
         }) as HomeAssistant['callWS'],
       });
@@ -947,7 +951,7 @@ describe('ActionEditor', () => {
       let created = 0;
       const el = await mountWithNoAlarm(() => created++);
       await setState(el, {
-        _selectedAlarms: ['switch.abode_alarm_panic_alarm'],
+        _selectedAlarms: ['switch.abode_panic_alarm'],
       } as Partial<ActionEditor>);
 
       // @ts-expect-error - calling private method for testing
@@ -1021,7 +1025,12 @@ describe('ActionEditor', () => {
 
       expect(createPayload).to.not.equal(null);
       expect(createPayload!.name).to.equal('New One');
-      expect(createPayload!.modes).to.deep.equal(['home']);
+      // entities/alarms sent type "panic"; the backend accepts only "PANIC".
+      expect(createPayload!.targets).to.deep.equal([
+        { config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['home'] },
+      ]);
+      expect(createPayload).to.not.have.property('modes');
+      expect(createPayload).to.not.have.property('alarm_entity_ids');
       expect(createPayload!.delay_seconds).to.equal(5);
       expect(saveFired).to.equal(true);
     });
@@ -1064,7 +1073,186 @@ describe('ActionEditor', () => {
       expect(updatePayload).to.not.equal(null);
       expect(updatePayload!.action_id).to.equal('existing-id');
       expect(updatePayload!.name).to.equal('Renamed');
-      expect(updatePayload!.modes).to.deep.equal(['away']);
+      expect(updatePayload!.targets).to.deep.equal([
+        { config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['away'] },
+      ]);
+    });
+
+    // Opens `action` for editing once its alarms have loaded; `payload()`
+    // is the last actions/update sent, or null.
+    const mountEdit = async (action: AbodeAction) => {
+      let payload: Record<string, unknown> | null = null;
+      const hass = createMockHass({
+        callWS: ((params: Record<string, unknown> & { type: string }) => {
+          if (params.type === 'abode_security/entities/alarms') {
+            return Promise.resolve({ alarms: createMockAlarms() });
+          }
+          if (params.type === 'abode_security/actions/update') {
+            payload = params;
+            return Promise.resolve(action);
+          }
+          return Promise.resolve({ sensors: createMockSensors() });
+        }) as HomeAssistant['callWS'],
+      });
+      const el = await fixture<ActionEditor>(html`
+        <abode-action-editor .hass=${hass} .action=${action}></abode-action-editor>
+      `);
+      await aTimeout(0);
+      await elementUpdated(el);
+      return { el, payload: () => payload as Record<string, unknown> | null };
+    };
+
+    // Saves an edit of `action` after the given form changes; returns the payload.
+    const saveEdit = async (action: AbodeAction, patch: Partial<ActionEditor>) => {
+      const { el, payload } = await mountEdit(action);
+      await setState(el, patch);
+      // @ts-expect-error - calling private method for testing
+      await el._handleSave();
+      return payload();
+    };
+
+    const alarmRadios = (el: ActionEditor) =>
+      Array.from(
+        el.shadowRoot!.querySelectorAll<HTMLInputElement>('input[name="abode-action-alarm"]'),
+      );
+
+    it('keeps the targets the editor does not show', async () => {
+      const second = { config_entry_id: 'entry-2', alarm_type: null, modes: ['home'] } as const;
+      const action = createMockAction({
+        targets: [
+          { config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['away'] },
+          { ...second, modes: [...second.modes] },
+        ],
+      });
+
+      const payload = await saveEdit(action, {
+        _modes: ['home', 'away'],
+      } as Partial<ActionEditor>);
+
+      expect(payload!.targets).to.deep.equal([
+        { config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['home', 'away'] },
+        { config_entry_id: 'entry-2', alarm_type: null, modes: ['home'] },
+      ]);
+    });
+
+    // e.g. its switch is disabled or its account is not loaded.
+    const unlistedPanic = () =>
+      createMockAction({
+        targets: [{ config_entry_id: 'entry-9', alarm_type: 'PANIC', modes: ['away'] }],
+      });
+
+    it('keeps and shows a stored alarm the picker does not list', async () => {
+      const { el } = await mountEdit(unlistedPanic());
+
+      const [none] = alarmRadios(el);
+      expect(none.checked, '"None" must not claim the alarm is gone').to.equal(false);
+      const unlisted = el.shadowRoot!.querySelector('.unlisted-alarm');
+      expect(unlisted?.textContent).to.contain('Panic (switch not available)');
+      expect(unlisted?.querySelector('input')?.checked).to.equal(true);
+
+      const payload = await saveEdit(unlistedPanic(), {
+        _name: 'Renamed',
+      } as Partial<ActionEditor>);
+      expect(payload!.targets).to.deep.equal([
+        { config_entry_id: 'entry-9', alarm_type: 'PANIC', modes: ['away'] },
+      ]);
+    });
+
+    it('saves notification-only once the user picks "None"', async () => {
+      const { el, payload } = await mountEdit(unlistedPanic());
+
+      alarmRadios(el)[0].click();
+      await elementUpdated(el);
+      expect(el.shadowRoot!.querySelector('.unlisted-alarm')).to.equal(null);
+
+      // @ts-expect-error - calling private method for testing
+      await el._handleSave();
+      expect(payload(), 'the first press only warns').to.equal(null);
+      // @ts-expect-error - calling private method for testing
+      await el._handleSave();
+
+      expect(payload()!.targets).to.deep.equal([
+        { config_entry_id: 'entry-9', alarm_type: null, modes: ['away'] },
+      ]);
+    });
+
+    it('drops a later target that repeats the edited (account, alarm) pair', async () => {
+      const action = createMockAction({
+        targets: [
+          { config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['away'] },
+          { config_entry_id: 'entry-1', alarm_type: 'MEDICAL', modes: ['home'] },
+        ],
+      });
+
+      const payload = await saveEdit(action, {
+        _selectedAlarms: ['switch.abode_medical_alarm'],
+      } as Partial<ActionEditor>);
+
+      expect(payload!.targets).to.deep.equal([
+        { config_entry_id: 'entry-1', alarm_type: 'MEDICAL', modes: ['away'] },
+      ]);
+    });
+
+    it('saves notification-only on the first loaded account for a new action', async () => {
+      let createPayload: Record<string, unknown> | null = null;
+      const defaults = createMockHass();
+      const hass = createMockHass({
+        callWS: ((params: Record<string, unknown> & { type: string }) => {
+          if (params.type === 'abode_security/actions/create') {
+            createPayload = params;
+            return Promise.resolve({ id: 'new-id' });
+          }
+          return defaults.callWS(params);
+        }) as HomeAssistant['callWS'],
+      });
+      const el = await fixture<ActionEditor>(html`
+        <abode-action-editor .hass=${hass}></abode-action-editor>
+      `);
+      await aTimeout(0);
+      await setState(el, {
+        _name: 'Just tell me',
+        _modes: ['away'],
+        _selectedSensors: ['binary_sensor.front_door'],
+        _confirmNotificationOnly: true,
+      } as Partial<ActionEditor>);
+
+      // @ts-expect-error - calling private method for testing
+      await el._handleSave();
+
+      expect(createPayload!.targets).to.deep.equal([
+        { config_entry_id: 'entry-1', alarm_type: null, modes: ['away'] },
+      ]);
+    });
+
+    it('refuses a notification-only save when no account is loaded', async () => {
+      let created = false;
+      const defaults = createMockHass();
+      const hass = createMockHass({
+        callWS: ((params: Record<string, unknown> & { type: string }) => {
+          if (params.type === 'abode_security/accounts/list') {
+            return Promise.resolve({ accounts: [{ ...createMockAccounts()[0], loaded: false }] });
+          }
+          if (params.type === 'abode_security/actions/create') created = true;
+          return defaults.callWS(params);
+        }) as HomeAssistant['callWS'],
+      });
+      const el = await fixture<ActionEditor>(html`
+        <abode-action-editor .hass=${hass}></abode-action-editor>
+      `);
+      await aTimeout(0);
+      await setState(el, {
+        _name: 'Just tell me',
+        _modes: ['away'],
+        _selectedSensors: ['binary_sensor.front_door'],
+        _confirmNotificationOnly: true,
+      } as Partial<ActionEditor>);
+
+      // @ts-expect-error - calling private method for testing
+      await el._handleSave();
+
+      expect(created).to.equal(false);
+      // @ts-expect-error - accessing private property for testing
+      expect(el._errors.form).to.equal('No Abode account is loaded');
     });
 
     it('sets _errors.form when the save WS rejects', async () => {
@@ -1139,7 +1327,7 @@ describe('ActionEditor', () => {
         _name: 'Call the police',
         _modes: ['away'],
         _selectedSensors: ['binary_sensor.front_door'],
-        _selectedAlarms: ['switch.abode_alarm_burglar_alarm'],
+        _selectedAlarms: ['switch.abode_panic_alarm'],
       } as Partial<ActionEditor>);
 
       // @ts-expect-error - calling private method for testing
@@ -1154,20 +1342,26 @@ describe('ActionEditor', () => {
 
   describe('_populateForm (#31)', () => {
     it('populates state fields from the action prop on connect', async () => {
-      // The action has two alarms in storage from before we restricted
-      // the picker to single-select. The editor should coerce on
-      // populate so the radio UI shows exactly one selected; the
-      // second value is dropped only when the user saves (lazy
-      // migration), not by mutating storage here.
+      // Two targets: the editor shows the first (its modes and its alarm);
+      // the second is kept on save, not shown.
       const action = createMockAction({
         id: 'a1',
         name: 'Edited',
-        modes: ['away', 'home'],
+        targets: [
+          { config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['away', 'home'] },
+          { config_entry_id: 'entry-1', alarm_type: 'MEDICAL', modes: ['home'] },
+        ],
         delay_seconds: 15,
         sensor_entity_ids: ['binary_sensor.front_door'],
-        alarm_entity_ids: ['switch.abode_panic_alarm', 'switch.abode_fire_alarm'],
       });
-      const hass = createMockHass();
+      const hass = createMockHass({
+        callWS: ((params: { type: string }) => {
+          if (params.type === 'abode_security/entities/alarms') {
+            return Promise.resolve({ alarms: createMockAlarms() });
+          }
+          return Promise.resolve({ sensors: {} });
+        }) as HomeAssistant['callWS'],
+      });
       const el = await fixture<ActionEditor>(html`
         <abode-action-editor .hass=${hass} .action=${action}></abode-action-editor>
       `);
@@ -1181,7 +1375,9 @@ describe('ActionEditor', () => {
       expect(el._delaySeconds).to.equal(15);
       // @ts-expect-error - accessing private property for testing
       expect(el._selectedSensors).to.deep.equal(['binary_sensor.front_door']);
-      // Single-select: only the first alarm survives in editor state.
+      // The alarm is matched by (account, type) once the alarm list loads.
+      await aTimeout(0);
+      await elementUpdated(el);
       // @ts-expect-error - accessing private property for testing
       expect(el._selectedAlarms).to.deep.equal(['switch.abode_panic_alarm']);
     });
@@ -1325,7 +1521,6 @@ describe('ActionEditor', () => {
       const action = createMockAction({
         // door has front+back; motion has living_room_motion; window is untouched.
         sensor_entity_ids: ['binary_sensor.front_door', 'binary_sensor.living_room_motion'],
-        alarm_entity_ids: ['switch.abode_panic_alarm'],
       });
       const hass = createMockHass({
         callWS: ((params: { type: string }) => {
