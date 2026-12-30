@@ -101,8 +101,8 @@ Implements README **Requirements → Logging**.
 
 ### Sub-Phase D: Docs
 
-- [ ] `docs/configuration.md`: the service sections (`change_setting`, `trigger_alarm`, acknowledge/dismiss, `enable_test_mode` / `disable_test_mode`) document the optional `config_entry_id` and when it is required.
-- [ ] `docs/ARCHITECTURE.md`: services section (entry resolution and its two errors, entity-routed `capture_image` / `trigger_automation`) and the `config_entry_id` field on schedule events.
+- [x] `docs/configuration.md`: one "Choosing the account" section, ahead of the service sections, documents the optional `config_entry_id` on `change_setting`, `trigger_alarm`, acknowledge/dismiss and `enable_test_mode` / `disable_test_mode`, and when it is required. (`change_setting` has no section of its own there to carry it.)
+- [x] `docs/ARCHITECTURE.md`: services section (entry resolution and its two errors, entity-routed `capture_image` / `trigger_automation`) and the `config_entry_id` field on schedule events.
 
 ### Build Verification (required before marking phase complete)
 
