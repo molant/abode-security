@@ -1352,10 +1352,13 @@ class Client:
         """
         if not self._is_unexpectedly_empty(method, response):
             return False
+        generation = response.auth_generation
+        # Before the cooldown: a newer login exists, so resending needs none.
+        if generation == self._expired_generation:
+            return True
         if self._empty_reply_cooldown > time.monotonic():
             return False
-        generation = response.auth_generation
-        if path == urls.PANEL or generation == self._expired_generation:
+        if path == urls.PANEL:
             self._expired_generation = generation
             return True
 

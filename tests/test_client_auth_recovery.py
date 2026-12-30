@@ -582,3 +582,28 @@ async def test_only_a_successful_retry_proves_the_old_login_expired(
 
     assert (client._expired_generation == 0) is proves_expiry
     assert (client._empty_reply_cooldown > 0) is starts_cooldown
+
+
+async def test_cooldown_does_not_block_resending_after_a_proven_expiry():
+    client = _client()
+
+    async def recover_first():
+        await client.send_request("get", "/two")
+        await client.send_request("get", "/empty")
+
+    def reply(_method, path, token):
+        if token == "new-token":
+            return _EmptyResponse() if path == "/empty" else _Response(200)
+        if path != "/one":
+            return _Response(401)
+        response = _EmptyResponse()
+        response._barrier = recover_first
+        return response
+
+    seen = _requests(client, reply)
+    client._empty_reply_cooldown = float("inf")
+    response = await client.send_request("put", "/one")
+
+    assert await response.json() == {"ok": True}
+    assert ("put", "/one", "new-token") in seen
+    client.login.assert_awaited_once()
