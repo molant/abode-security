@@ -402,7 +402,7 @@ class TestAsyncAwaitSemantics:
 
         sync_wrapper()
         assert task_created, "async_create_task should have been called"
-        # Await the scheduled task so pytest-HA-cc's `verify_cleanup` doesn't
+        # Await the scheduled task so pytest-homeassistant's `verify_cleanup` doesn't
         # flag it as a lingering task (the test's purpose is to verify the
         # scheduling pattern, not the task body's behaviour).
         assert scheduled_task is not None

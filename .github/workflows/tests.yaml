@@ -87,7 +87,7 @@ jobs:
         # reintroducing the #77 bug).
         run: |
           uv run pytest tests/ \
-            -o addopts="--cov=custom_components/abode_security --cov-report=term-missing" \
+            -o addopts="--cov=custom_components/abode_security --cov-report=term-missing -p no:respx" \
             -m integration -v --tb=short
 
       - name: Show mock server logs on failure

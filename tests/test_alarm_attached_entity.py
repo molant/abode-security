@@ -2,7 +2,7 @@
 
 These tests construct entities directly without `hass`. They are entered in
 the `enabled_tests` allowlist in `tests/conftest.py` so the
-pytest-homeassistant-custom-component plugin's auto-injected `hass`
+pytest-homeassistant plugin's auto-injected `hass`
 fixturename does not cause them to be skipped.
 
 Regression coverage for issue #8: `AbodeTestModeSwitch.device_info` previously
@@ -43,11 +43,11 @@ def _make_data() -> MagicMock:
 
 def _assert_canonical_alarm_device_info(info: DeviceInfo | None, label: str) -> None:
     assert info is not None, f"{label}: device_info missing"
-    assert info["identifiers"] == {(DOMAIN, ALARM_ID)}, label
-    assert info["manufacturer"] == "Abode", label
-    assert info["model"] == ALARM_TYPE, label
-    assert info["name"] == ALARM_NAME, label
-    assert info["sw_version"] == "1.0.0", (
+    assert info.identifiers == {(DOMAIN, ALARM_ID)}, label
+    assert info.manufacturer == "Abode", label
+    assert info.model == ALARM_TYPE, label
+    assert info.name == ALARM_NAME, label
+    assert info.sw_version == "1.0.0", (
         f"{label}: device_info must include sw_version (issue #8)"
     )
 
