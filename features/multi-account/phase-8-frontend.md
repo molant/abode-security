@@ -94,7 +94,7 @@ custom_components/abode_security/www/abode-security-panel.js  # update (ALREADY 
 
 - [x] `actions-tab.ts`: add a Triggers column. One chip per target: `${accountTitle} · ${alarmLabel ?? "Event only"} · ${modes joined with ", "}`, with alarm labels Panic / Silent panic / Medical. A target whose `config_entry_id` is not among loaded accounts shows `Unknown account · …` in a warning colour. Keep the existing enable toggle, Test, Edit, Delete and copy-id controls and their aria-labels.
 - [x] Panel filter above the list: All + one chip per account, as real `<button aria-pressed>`, hidden with one account. Filtering keeps actions with at least one target on the chosen account.
-- [ ] Recent triggers: when the event's `targets` field is present, show per-target outcomes (e.g. "Garage · Panic, House skipped: in Home"). Deferred to #359: actions don't store per-target outcomes, so `actions/list` has nothing to show.
+- [x] Recent triggers: show per-target outcomes (e.g. "Garage · Panic", "House · Panic skipped: in Home") from the action's stored `last_targets` (#359).
 
 #### Tests
 - [x] An action with targets on two accounts renders two chips with the right text.

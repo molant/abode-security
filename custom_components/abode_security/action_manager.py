@@ -50,6 +50,8 @@ MAX_NAME_LENGTH = 100
 # storage is normalised to None rather than shown, since the UI treats an
 # unrecognised value as a failure.
 VALID_OUTCOMES = frozenset({"armed", "partial", "failed", "none"})
+# What one target can do when its action runs; see action_trigger.TargetResult.
+TARGET_OUTCOMES = ("armed", "failed", "event_only", "skipped")
 
 
 @dataclass
@@ -127,6 +129,25 @@ def parse_targets(raw: Any, *, allow_empty: bool = False) -> list[ActionTarget]:
     if len(set(pairs)) != len(pairs):
         raise ValueError("targets must not repeat the same account and alarm type pair")
     return targets
+
+
+def _parse_last_targets(raw: Any) -> list[dict[str, Any]] | None:
+    """Return stored per-target results, or None if any of them is malformed.
+
+    Display metadata like ``last_outcome``, so a bad value never drops the action.
+    """
+    if not isinstance(raw, list):
+        return None
+    for item in raw:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("config_entry_id"), str)
+            or item.get("outcome") not in TARGET_OUTCOMES
+            or item.get("mode") not in (None, *MODE_ORDER)
+            or item.get("alarm_type") not in (None, *TRIGGERABLE_ALARM_TYPES)
+        ):
+            return None
+    return raw
 
 
 def parse_common_fields(data: Any) -> dict[str, Any]:
@@ -236,6 +257,8 @@ class AbodeAction:
     # "failed", "none" (no alarm target fired), or None for actions that
     # have never fired.
     last_outcome: str | None = None
+    # The event's ``targets`` from the most recent execution, None if not known.
+    last_targets: list[dict[str, Any]] | None = None
 
     def to_dict(self) -> dict:
         """Serialize action to dictionary for JSON storage."""
@@ -251,6 +274,7 @@ class AbodeAction:
             else None,
             "trigger_count": self.trigger_count,
             "last_outcome": self.last_outcome,
+            "last_targets": self.last_targets,
         }
 
     @classmethod
@@ -264,7 +288,11 @@ class AbodeAction:
         fields = parse_common_fields(data)
         # Removing an account can leave a disabled action with no targets.
         targets = parse_targets(data.get("targets"), allow_empty=not fields["enabled"])
-        return cls(**fields, targets=targets)
+        return cls(
+            **fields,
+            targets=targets,
+            last_targets=_parse_last_targets(data.get("last_targets")),
+        )
 
 
 class ActionStore:
@@ -754,13 +782,16 @@ class ActionManager:
         return await self.async_update(action_id, enabled=not action.enabled)
 
     async def async_record_trigger(
-        self, action_id: str, outcome: str | None = None
+        self,
+        action_id: str,
+        outcome: str | None = None,
+        targets: list[dict[str, Any]] | None = None,
     ) -> None:
         """Record that an action was triggered.
 
         Updates last_triggered to current UTC time, increments trigger_count,
         and stores the alarm outcome, which is what lets the Actions panel
-        tell "fired ten times" from "failed ten times".
+        tell "fired ten times" from "failed ten times", and what each target did.
         """
         action = self._store.get(action_id)
         if action is None:
@@ -772,5 +803,6 @@ class ActionManager:
                 last_triggered=datetime.now(UTC),
                 trigger_count=action.trigger_count + 1,
                 last_outcome=outcome if outcome is not None else action.last_outcome,
+                last_targets=targets,
             )
         )

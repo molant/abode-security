@@ -2,7 +2,7 @@ import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type { HomeAssistant, Account, AbodeAction } from './types';
-import { getEntityState, isUnavailableState, targetSummary } from './types';
+import { getEntityState, isUnavailableState, targetResultSummary, targetSummary } from './types';
 import {
   fetchActions,
   fetchIntegrationConfig,
@@ -310,6 +310,7 @@ export class ActionsTab extends LitElement {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 12px;
       padding: 12px 16px;
       background: var(--card-background-color, #fff);
       border-radius: 8px;
@@ -321,7 +322,23 @@ export class ActionsTab extends LitElement {
       color: var(--primary-text-color);
     }
 
+    .trigger-item .triggers {
+      margin-top: 6px;
+    }
+
+    .trigger-chip.skipped {
+      background: none;
+      box-shadow: inset 0 0 0 1px var(--divider-color, #cfd8dc);
+      color: var(--secondary-text-color);
+    }
+
+    .trigger-chip.failed {
+      background: rgba(244, 67, 54, 0.15);
+      color: var(--error-color, #c62828);
+    }
+
     .trigger-time {
+      flex-shrink: 0;
       font-size: 12px;
       color: var(--secondary-text-color);
     }
@@ -699,7 +716,10 @@ export class ActionsTab extends LitElement {
                 ${recentTriggers.map(
                   (action) => html`
                     <div class="trigger-item">
-                      <span class="trigger-name">${action.name}</span>
+                      <div>
+                        <span class="trigger-name">${action.name}</span>
+                        ${this._renderLastTargets(action)}
+                      </div>
                       <span class="trigger-time">${this._formatTime(action.last_triggered)}</span>
                     </div>
                   `,
@@ -721,6 +741,25 @@ export class ActionsTab extends LitElement {
         : ''}
       ${this._confirm?.kind === 'delete' ? this._renderDeleteDialog() : ''}
       ${this._confirm?.kind === 'test' ? this._renderTestDialog() : ''}
+    `;
+  }
+
+  private _account(entryId: string): Account | undefined {
+    return this.accounts?.find((a) => a.config_entry_id === entryId);
+  }
+
+  private _renderLastTargets(action: AbodeAction) {
+    if (!action.last_targets?.length) return '';
+    return html`
+      <ul class="triggers" aria-label="Results">
+        ${action.last_targets.map(
+          (result) =>
+            html`<li class="trigger-chip ${result.outcome}">
+              ${this._account(result.config_entry_id)?.title ?? 'Unknown account'} ·
+              ${targetResultSummary(result)}
+            </li>`,
+        )}
+      </ul>
     `;
   }
 
@@ -806,9 +845,7 @@ export class ActionsTab extends LitElement {
           <div class="action-meta">
             <ul class="triggers" aria-label="Triggers">
               ${action.targets.map((target) => {
-                const account = this.accounts?.find(
-                  (a) => a.config_entry_id === target.config_entry_id,
-                );
+                const account = this._account(target.config_entry_id);
                 return html`<li class="trigger-chip ${account ? '' : 'unknown'}">
                   ${account?.title ?? 'Unknown account'} · ${targetSummary(target)}
                 </li>`;

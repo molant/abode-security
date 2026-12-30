@@ -106,6 +106,18 @@ export interface AbodeAction {
   // Alarm outcome of the most recent execution. Optional: older backends
   // don't send it, and an action that has never fired has none.
   last_outcome?: AlarmOutcome | null;
+  // What each target did in that execution; optional like last_outcome.
+  last_targets?: TargetResult[] | null;
+}
+
+// One target's part in an action's last run.
+export interface TargetResult {
+  config_entry_id: string;
+  // The panel's mode at the time, null if it was not known.
+  mode: Mode | null;
+  alarm_type: AlarmType | null;
+  // "skipped": its panel was not in one of the target's modes.
+  outcome: 'armed' | 'failed' | 'event_only' | 'skipped';
 }
 
 // Mirrors the backend's MAX_TARGETS (const.py).
@@ -123,14 +135,26 @@ export const MODE_LABELS: Record<Mode, string> = {
   away: 'Away',
 };
 
+function alarmLabel(alarmType: AlarmType | null): string {
+  return alarmType ? ALARM_LABELS[alarmType] : 'Event only';
+}
+
 // "<alarm or Event only> · <modes>", the part of a target's label after
 // its account.
 export function targetSummary(target: ActionTarget): string {
-  const alarm = target.alarm_type ? ALARM_LABELS[target.alarm_type] : 'Event only';
   const modes = MODES.filter((m) => target.modes.includes(m))
     .map((m) => MODE_LABELS[m])
     .join(', ');
-  return `${alarm} · ${modes}`;
+  return `${alarmLabel(target.alarm_type)} · ${modes}`;
+}
+
+// The same part of a last-run result's label.
+export function targetResultSummary(result: TargetResult): string {
+  const alarm = alarmLabel(result.alarm_type);
+  if (result.outcome === 'failed') return `${alarm} failed`;
+  if (result.outcome !== 'skipped') return alarm;
+  const reason = result.mode ? `in ${MODE_LABELS[result.mode]}` : 'panel mode unknown';
+  return `${alarm} skipped: ${reason}`;
 }
 
 // "armed"  — every configured alarm was raised
