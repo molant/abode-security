@@ -48,6 +48,18 @@ async def _inject_stored_action(
     )
 
 
+def _last_target(**overrides) -> dict:
+    """Return one stored per-target result, as the event reports it."""
+    return {
+        "config_entry_id": "entry-a",
+        "panel_entity_id": "alarm_control_panel.abode_alarm",
+        "mode": "away",
+        "alarm_type": "PANIC",
+        "outcome": "armed",
+        **overrides,
+    }
+
+
 def _entry(hass, entry_id: str) -> MockConfigEntry:
     """Return the Abode config entry with this id, adding it if absent."""
     if (existing := hass.config_entries.async_get_entry(entry_id)) is not None:
@@ -406,6 +418,53 @@ class TestActionManager:
         )
         assert action.last_outcome is None
         assert action.name == "A", "the action must survive, not be dropped"
+
+    async def test_last_targets_survive_an_edit_and_a_reload(self, hass) -> None:
+        manager = ActionManager(hass)
+        await manager.async_setup()
+        action = await manager.async_create(
+            name="A",
+            sensor_entity_ids=["binary_sensor.motion"],
+            targets=[target("entry-a", None)],
+        )
+        results = [_last_target(), _last_target(outcome="skipped", mode=None)]
+        await manager.async_record_trigger(action.id, "armed", results)
+        await manager.async_update(action.id, name="B")
+
+        reloaded = ActionManager(hass)
+        await reloaded.async_setup()
+        stored = await reloaded.async_get(action.id)
+        assert stored is not None
+        assert stored.name == "B"
+        assert stored.last_targets == results
+
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            None,
+            "bogus",
+            {},
+            ["bogus"],
+            [_last_target(), _last_target(outcome="bogus")],
+            [_last_target(outcome=[])],
+            [_last_target(mode="bogus")],
+            [_last_target(alarm_type="BURGLAR")],
+            [_last_target(config_entry_id=None)],
+        ],
+    )
+    def test_malformed_last_targets_normalize_to_none(self, stored) -> None:
+        """Bad display metadata must not cost the user the action."""
+        action = AbodeAction.from_dict(
+            {
+                "id": "uuid-1",
+                "name": "A",
+                "sensor_entity_ids": ["binary_sensor.door"],
+                "targets": [target("entry-a", None, modes=["home"])],
+                "last_targets": stored,
+            }
+        )
+        assert action.last_targets is None
+        assert action.name == "A"
 
     async def test_audit_reports_every_action_with_a_duplicate_name(self, hass) -> None:
         """Action names aren't unique; both offenders must be reported.
