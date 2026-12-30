@@ -34,14 +34,11 @@ from .const import (
     CONF_POLLING_INTERVAL,
     CONF_RETRY_COUNT,
     CONF_SNAPSHOT_RETENTION_DAYS,
-    DEFAULT_ENABLE_EVENTS,
-    DEFAULT_POLLING_INTERVAL,
-    DEFAULT_RETRY_COUNT,
     DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
     LOGGER,
 )
-from .helpers import entry_option, setup_options
+from .helpers import setup_options
 
 CONF_MFA = "mfa_code"
 
@@ -263,11 +260,7 @@ class AbodeOptionsFlowHandler(OptionsFlowWithReload):
             return self.async_create_entry(title="", data=user_input)
 
         entry = self.config_entry
-        polling_interval = entry_option(
-            entry, CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL
-        )
-        enable_events = entry_option(entry, CONF_ENABLE_EVENTS, DEFAULT_ENABLE_EVENTS)
-        retry_count = entry_option(entry, CONF_RETRY_COUNT, DEFAULT_RETRY_COUNT)
+        current = setup_options(entry.options, entry.data)
         snapshot_retention_days = self.config_entry.options.get(
             CONF_SNAPSHOT_RETENTION_DAYS, DEFAULT_SNAPSHOT_RETENTION_DAYS
         )
@@ -276,17 +269,17 @@ class AbodeOptionsFlowHandler(OptionsFlowWithReload):
         options_schema = vol.Schema(
             {
                 vol.Optional(
-                    CONF_POLLING_INTERVAL, default=polling_interval
+                    CONF_POLLING_INTERVAL, default=current.polling_interval
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=15, max=120, mode=selector.NumberSelectorMode.BOX
                     ),
                 ),
                 vol.Optional(
-                    CONF_ENABLE_EVENTS, default=enable_events
+                    CONF_ENABLE_EVENTS, default=current.enable_events
                 ): selector.BooleanSelector(),
                 vol.Optional(
-                    CONF_RETRY_COUNT, default=retry_count
+                    CONF_RETRY_COUNT, default=current.retry_count
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=1, max=5, mode=selector.NumberSelectorMode.BOX

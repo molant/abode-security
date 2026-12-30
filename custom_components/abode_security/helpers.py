@@ -6,7 +6,6 @@ import math
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 
@@ -19,16 +18,6 @@ from .const import (
     DEFAULT_RETRY_COUNT,
     DOMAIN,
 )
-
-
-def entry_option(entry: ConfigEntry, key: str, default: Any) -> Any:
-    """Return an option from entry.options, then entry.data, then the default.
-
-    entry.data covers entries created before the options flow existed (#326).
-    """
-    if key in entry.options:
-        return entry.options[key]
-    return entry.data.get(key, default)
 
 
 class SetupOptions(NamedTuple):
@@ -44,6 +33,7 @@ def setup_options(options: Mapping[str, Any], data: Mapping[str, Any]) -> SetupO
 
     NumberSelector stores floats and checks only min/max, so a value is
     truncated to int, and one that is not a finite number is skipped.
+    data covers entries created before the options flow existed (#326).
     """
 
     def _int(key: str, default: int) -> int:
