@@ -2,7 +2,7 @@ import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type { HomeAssistant, AbodeAction } from './types';
-import { getEntityState, isUnavailableState } from './types';
+import { actionModes, getEntityState, isUnavailableState } from './types';
 import {
   fetchActions,
   fetchIntegrationConfig,
@@ -712,7 +712,7 @@ export class ActionsTab extends LitElement {
           <div class="action-name">${action.name}</div>
           <div class="action-meta">
             <div class="modes-list">
-              ${action.modes.map((mode) => html`<span class="mode-chip">${mode}</span>`)}
+              ${actionModes(action).map((mode) => html`<span class="mode-chip">${mode}</span>`)}
             </div>
             ${unavailableCount > 0
               ? html`
