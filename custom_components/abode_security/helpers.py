@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -22,6 +23,21 @@ from .const import (
 
 if TYPE_CHECKING:
     from homeassistant.components.websocket_api.connection import ActiveConnection
+
+
+class EntryLogAdapter(logging.LoggerAdapter[logging.Logger]):
+    """Prefix each log line with ``[<entry title>]`` so accounts can be told apart."""
+
+    def __init__(self, logger: logging.Logger, title: str) -> None:
+        """Wrap ``logger`` for the account titled ``title``."""
+        super().__init__(logger)
+        self._title = title
+
+    def process(
+        self, msg: Any, kwargs: MutableMapping[str, Any]
+    ) -> tuple[Any, MutableMapping[str, Any]]:
+        """Return the message with the account prefix."""
+        return f"[{self._title}] {msg}", kwargs
 
 
 class SetupOptions(NamedTuple):

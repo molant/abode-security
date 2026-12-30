@@ -93,11 +93,11 @@ Don't build these entries with the `mock_abode` fixture. It patches the one `Cli
 
 Implements README **Requirements → Logging**.
 
-- [ ] `helpers.EntryLogAdapter(logging.LoggerAdapter)`: built with `EntryLogAdapter(logger, title)`, its `process` returns `(f"[{title}] {msg}", kwargs)`.
-- [ ] `ScheduleManager` builds `self._log = EntryLogAdapter(_LOGGER, title)` in `__init__`, with the title of the entry for its `entry_id`, and uses `self._log` for every log call. (`HAModeChanger` does not log.) Look the title up with `hass.config_entries.async_get_entry(entry_id)`. When that returns `None` (unit tests that pass a bare id string), use the `entry_id` itself as the title rather than raising. The `account` placeholder in Sub-Phase B uses the same rule. Put the lookup in one private method, `_entry_title()`, and call it from both places.
+- [x] `helpers.EntryLogAdapter(logging.LoggerAdapter)`: built with `EntryLogAdapter(logger, title)`, its `process` returns `(f"[{title}] {msg}", kwargs)`.
+- [x] `ScheduleManager` builds `self._log = EntryLogAdapter(_LOGGER, title)` in `__init__`, with the title of the entry for its `entry_id`, and uses `self._log` for every log call. (`HAModeChanger` does not log.) Look the title up with `hass.config_entries.async_get_entry(entry_id)`. When that returns `None` (unit tests that pass a bare id string), use the `entry_id` itself as the title rather than raising. The `account` placeholder in Sub-Phase B uses the same rule. Put the lookup in one private method, `_entry_title()`, and call it from both places.
 
 #### Tests
-- [ ] `test_schedule_runtime.py`: with `caplog`, a skipped arm logs a line that starts with `[<entry title>]`. Without the adapter the prefix is missing and the test fails.
+- [x] `test_schedule_runtime.py`: with `caplog`, a skipped arm logs a line that starts with `[<entry title>]`. Without the adapter the prefix is missing and the test fails.
 
 ### Sub-Phase D: Docs
 
