@@ -16,8 +16,8 @@ from tests.common import load_fixture  # noqa: E402
 URL = url
 
 
-# Configure pytest-homeassistant-custom-component to load our integration
-pytest_plugins = "pytest_homeassistant_custom_component"
+# Configure pytest-homeassistant to load our integration
+pytest_plugins = "pytest_homeassistant"
 
 
 @pytest.fixture(autouse=True)
@@ -303,7 +303,7 @@ async def abode_with_mock_server(
 
 # --- Integration test socket gating -----------------------------------------
 #
-# pytest-HA-cc's `pytest_runtest_setup` hook (plugins.py:199) unconditionally
+# pytest-homeassistant's `pytest_runtest_setup` hook unconditionally
 # calls both `pytest_socket.socket_allow_hosts(["127.0.0.1"])` and
 # `pytest_socket.disable_socket(allow_unix_socket=True)`, which defeats per-test
 # `@pytest.mark.enable_socket` decorators and any function-scope autouse fixture
@@ -314,7 +314,7 @@ async def abode_with_mock_server(
 # running, and restore `socket.socket.connect` to its real implementation so
 # the host-allowlist guard installed by a previous unit test doesn't bleed
 # into the integration test. A `tryfirst=True` `pytest_runtest_setup` hook
-# flips the flag before HA-cc's same-name hook runs.
+# flips the flag before pytest-homeassistant's same-name hook runs.
 #
 # This deviates from the original spec ("just request the `socket_enabled`
 # fixture") because that approach didn't account for either the session-scope
@@ -359,13 +359,13 @@ _pytest_socket.socket_allow_hosts = _conditional_socket_allow_hosts
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item: pytest.Item) -> None:
-    """Toggle the integration-test flag *before* pytest-HA-cc's setup hook."""
+    """Toggle the integration-test flag *before* pytest-homeassistant's setup hook."""
     global _in_integration_test
     _in_integration_test = item.get_closest_marker("integration") is not None
     if _in_integration_test:
-        # Lazy import so unit-test runs that never touch pytest-HA-cc's
+        # Lazy import so unit-test runs that never touch pytest-homeassistant's
         # plugin internals stay unaffected.
-        from pytest_homeassistant_custom_component.plugins import (
+        from pytest_homeassistant.plugins import (
             HASocketBlockedError,
         )
 
@@ -385,13 +385,13 @@ def _integration_socket_cleanup(
 
     The setup-time clear is in `pytest_runtest_setup` above; this fixture
     re-clears after the test body in case an async-teardown socket attempt
-    populated the list and would otherwise trip the cleanup assertion at
-    `pytest_homeassistant_custom_component/plugins.py:468`.
+    populated the list and would otherwise trip the cleanup assertion in
+    `pytest_homeassistant.plugins`.
     """
     yield
     if request.node.get_closest_marker("integration") is None:
         return
-    from pytest_homeassistant_custom_component.plugins import (
+    from pytest_homeassistant.plugins import (
         HASocketBlockedError,
     )
 

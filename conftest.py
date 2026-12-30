@@ -1,4 +1,4 @@
-"""Root conftest for pytest-homeassistant-custom-component."""
+"""Root conftest for pytest-homeassistant."""
 
 import sys
 from pathlib import Path
