@@ -62,8 +62,8 @@
       "description": "Records dropped: {count}. One or more entries in `.storage/abode_security_schedules.json` could not be loaded and were skipped. Any remaining schedules are still active. Inspect the file or recreate the affected schedules from the Modes panel. See Home Assistant logs for per-record details."
     },
     "schedule_fire_failed": {
-      "title": "Abode Security: schedule '{schedule_name}' may have failed to {action}",
-      "description": "The scheduled **{action}** for '{schedule_name}' reported failure after 4 attempts (1 initial + 3 retries). Last error: {error}. **Check the panel's current state** — the command may in fact have taken effect and only its confirmation failed, so this is not proof the panel is in the wrong mode. See the Home Assistant logs for detail. The schedule will try again at its next scheduled time."
+      "title": "Abode Security: schedule '{schedule_name}' on {account} may have failed to {action}",
+      "description": "The scheduled **{action}** for '{schedule_name}' on the Abode account {account} reported failure after 4 attempts (1 initial + 3 retries). Last error: {error}. **Check the panel's current state** — the command may in fact have taken effect and only its confirmation failed, so this is not proof the panel is in the wrong mode. See the Home Assistant logs for detail. The schedule will try again at its next scheduled time."
     },
     "action_alarm_failed": {
       "title": "Abode Security: action '{action_name}' did not raise its alarm",
