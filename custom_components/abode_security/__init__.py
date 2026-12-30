@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -58,6 +59,8 @@ ATTR_APP_TYPE = "app_type"
 ATTR_EVENT_BY = "event_by"
 
 CONFIG_SCHEMA = cv.removed(DOMAIN, raise_if_present=False)
+
+PANEL_BUNDLE = Path(__file__).parent / "www" / "abode-security-panel.js"
 
 
 async def _enable_abode_entities(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -124,7 +127,7 @@ async def _async_register_frontend_steps(hass: HomeAssistant) -> None:
                 [
                     StaticPathConfig(
                         url_path=panel_url,
-                        path=str(Path(__file__).parent / "www"),
+                        path=str(PANEL_BUNDLE.parent),
                         cache_headers=False,  # Disable caching during development
                     )
                 ]
@@ -137,6 +140,10 @@ async def _async_register_frontend_steps(hass: HomeAssistant) -> None:
                 async_register_built_in_panel,
             )
 
+            # HA serves the bundle without Cache-Control, so browsers may reuse
+            # an old copy after an update unless its URL changes too.
+            bundle = await hass.async_add_executor_job(PANEL_BUNDLE.read_bytes)
+            version = hashlib.sha256(bundle).hexdigest()[:12]
             async_register_built_in_panel(
                 hass,
                 "custom",
@@ -146,7 +153,7 @@ async def _async_register_frontend_steps(hass: HomeAssistant) -> None:
                 config={
                     "_panel_custom": {
                         "name": "abode-configuration-panel",
-                        "module_url": f"{panel_url}/abode-security-panel.js",
+                        "module_url": f"{panel_url}/{PANEL_BUNDLE.name}?v={version}",
                     }
                 },
                 require_admin=False,
