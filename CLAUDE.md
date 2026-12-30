@@ -36,7 +36,7 @@ Quality gates (`ruff`, `mypy`, `pyright`, `pytest`) are enforced by `.githooks/p
 
 - Polling endpoints (panel status, CMS settings) rate-limit aggressively with 429s — be conservative with request frequency
 - Real-time updates come through SocketIO, not polling — most state changes should be event-driven
-- Session timeout is ~1.5h; the client proactively recreates sessions every 30 min
+- Session timeout is ~1.5h; the client logs in again when a request shows the session has expired (a 401, or an empty 200)
 
 ## Environment variables
 

@@ -107,7 +107,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
 
     # Import using relative imports (proper pattern for production code)
-    from . import abode
     from .abode.client import Client as Abode
     from .abode.exceptions import (
         AuthenticationException as AbodeAuthenticationException,
@@ -116,15 +115,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from .abode.exceptions import (
         RateLimitException as AbodeRateLimitException,
     )
+    from .cookie_store import CookieStore
     from .models import AbodeSystem  # Avoid circular import
 
     username = entry.data[CONF_USERNAME]
     password = entry.data[CONF_PASSWORD]
     options = setup_options(entry.options, entry.data)
     polling = entry.data[CONF_POLLING] or not options.enable_events
-
-    # Configure abode library to use config directory for storing data
-    abode.config.paths.override(user_data=Path(hass.config.path("Abode")))
 
     # For previous config entries where unique_id is None
     if entry.unique_id is None:
@@ -141,6 +138,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             False,
             False,
             False,
+            cookie_store=CookieStore(hass, username),
             retry_count=options.retry_count,
         )
 
@@ -451,6 +449,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     the teardown is safe there too — logout() returns early without a token.
     """
     await _async_teardown_runtime(hass, getattr(entry, "runtime_data", None))
+    from .cookie_store import CookieStore
+
+    await CookieStore(hass, entry.data[CONF_USERNAME]).async_remove()
 
 
 async def async_setup_hass_events(hass: HomeAssistant, entry: ConfigEntry) -> None:
