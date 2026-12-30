@@ -111,6 +111,10 @@
         "value": {
           "description": "Value of the setting.",
           "name": "Value"
+        },
+        "config_entry_id": {
+          "description": "Abode account to act on. Required when more than one Abode account is loaded.",
+          "name": "Account"
         }
       },
       "name": "Change setting"
@@ -131,6 +135,10 @@
         "alarm_type": {
           "description": "Type of alarm to raise. Abode only accepts PANIC, SILENT_PANIC and MEDICAL; CO, SMOKE, SMOKE_CO and BURGLAR are inbound classifications reported by sensors and are rejected by the API.",
           "name": "Alarm type"
+        },
+        "config_entry_id": {
+          "description": "Abode account to act on. Required when more than one Abode account is loaded.",
+          "name": "Account"
         }
       },
       "name": "Trigger alarm"
@@ -141,6 +149,10 @@
         "timeline_id": {
           "description": "ID of the timeline event to acknowledge.",
           "name": "Timeline ID"
+        },
+        "config_entry_id": {
+          "description": "Abode account to act on. Required when more than one Abode account is loaded.",
+          "name": "Account"
         }
       },
       "name": "Acknowledge alarm"
@@ -151,22 +163,44 @@
         "timeline_id": {
           "description": "ID of the timeline event to dismiss.",
           "name": "Timeline ID"
+        },
+        "config_entry_id": {
+          "description": "Abode account to act on. Required when more than one Abode account is loaded.",
+          "name": "Account"
         }
       },
       "name": "Dismiss alarm"
     },
     "enable_test_mode": {
       "description": "Enables test mode. Alarms will not be dispatched to the monitoring service. Test mode automatically turns off after 30 minutes.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Abode account to act on. Required when more than one Abode account is loaded.",
+          "name": "Account"
+        }
+      },
       "name": "Enable test mode"
     },
     "disable_test_mode": {
       "description": "Disables test mode.",
+      "fields": {
+        "config_entry_id": {
+          "description": "Abode account to act on. Required when more than one Abode account is loaded.",
+          "name": "Account"
+        }
+      },
       "name": "Disable test mode"
     }
   },
   "exceptions": {
     "alarm_type_not_triggerable": {
       "message": "Abode does not accept '{alarm_type}' as a manually triggered alarm. Supported types: {supported}. This switch reflects inbound {alarm_type} alarms but cannot raise one."
+    },
+    "config_entry_required": {
+      "message": "More than one Abode account is loaded. Choose the account to act on with config_entry_id."
+    },
+    "config_entry_not_loaded": {
+      "message": "The Abode account to act on is not loaded. Check config_entry_id, or wait for the account to finish loading."
     }
   }
 }

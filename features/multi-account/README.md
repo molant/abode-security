@@ -72,7 +72,7 @@ The registry migration in Phase 6 is the one migration that **cannot** leave the
 ### User-visible changes before phase 9
 - Phase 2: snapshot retention leaves the options flow and becomes a shared setting, changed through `abode_security/config/set` (UI in Phase 8).
 - Phase 4: the action editor writes targets. With one account it looks the same as before.
-- Phase 5: services accept an optional `config_entry_id`, and events gain entry fields.
+- Phase 5: services accept an optional `config_entry_id`, an account-scoped service called while no account is loaded raises `config_entry_not_loaded` instead of logging and returning, and events gain entry fields.
 - Phase 8: the sidebar panel takes the Option B layout ([mockup](https://claude.ai/artifact/WvuG1BzvV4cZpgaCps7wqh)).
 
 ## Requirements
