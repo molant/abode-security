@@ -174,6 +174,11 @@ class ScheduleManager:
         self._edge_lock = asyncio.Lock()
         self._shutdown = False
 
+    def _entry_title(self) -> str:
+        """Return this account's entry title, or its id when there is no entry."""
+        entry = self._hass.config_entries.async_get_entry(self._entry_id)
+        return entry.title if entry is not None else self._entry_id
+
     # ------------------------------------------------------------------
     # Panel helpers — single read path; never call hass.states.get directly.
     # ------------------------------------------------------------------
@@ -900,6 +905,7 @@ class ScheduleManager:
         payload: dict[str, Any] = {
             "schedule_id": pair.id,
             "schedule_name": pair.name,
+            "config_entry_id": self._entry_id,
         }
         if name == EVENT_SCHEDULE_FIRED:
             payload["action"] = extra.get("action")
@@ -937,6 +943,7 @@ class ScheduleManager:
                 "schedule_name": pair.name or pair.id,
                 "action": action,
                 "error": error[:200],
+                "account": self._entry_title(),
             },
         )
 

@@ -41,6 +41,7 @@ tests/
   test_schedule_runtime.py       # update (ALREADY EXISTS): payload, placeholder and log-prefix assertions
 docs/configuration.md            # update (ALREADY EXISTS): config_entry_id on the account-scoped services
 docs/ARCHITECTURE.md             # update (ALREADY EXISTS): services section, schedule event fields
+docs/notifications.md            # update (ALREADY EXISTS): config_entry_id in the schedule event table
 ```
 
 ## Implementation Checklist
@@ -80,12 +81,13 @@ Don't build these entries with the `mock_abode` fixture. It patches the one `Cli
 
 ### Sub-Phase B: Schedule event fields
 
-- [ ] `ScheduleManager._fire_event` adds `config_entry_id` (its `entry_id`) to every `abode_security.schedule_fired`, `.schedule_skipped` and `.schedule_failed` payload. Existing fields don't change.
-- [ ] Repair issue ids `schedule_fire_failed_<pair_id>` don't change (pair ids are UUIDs). `_raise_fire_failed_issue` adds the placeholder `account`, the entry title from `self._entry_title()` (Sub-Phase C), and the issue strings use it, so the message says which account.
+- [x] `ScheduleManager._fire_event` adds `config_entry_id` (its `entry_id`) to every `abode_security.schedule_fired`, `.schedule_skipped` and `.schedule_failed` payload. Existing fields don't change.
+- [x] `docs/notifications.md`: the schedule event table lists `config_entry_id` on all three events.
+- [x] Repair issue ids `schedule_fire_failed_<pair_id>` don't change (pair ids are UUIDs). `_raise_fire_failed_issue` adds the placeholder `account`, the entry title from `self._entry_title()` (Sub-Phase C), and the issue strings use it, so the message says which account.
 
 #### Tests
-- [ ] `test_schedule_runtime.py`: a fired arm's event carries `config_entry_id` equal to the manager's entry_id.
-- [ ] `test_schedule_runtime.py`: a failed arm raises `schedule_fire_failed_<pair_id>` whose `translation_placeholders["account"]` equals the entry title.
+- [x] `test_schedule_runtime.py`: a fired arm's event carries `config_entry_id` equal to the manager's entry_id.
+- [x] `test_schedule_runtime.py`: a failed arm raises `schedule_fire_failed_<pair_id>` whose `translation_placeholders["account"]` equals the entry title.
 
 ### Sub-Phase C: Per-account log prefix
 
