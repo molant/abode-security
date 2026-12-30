@@ -691,13 +691,16 @@ async def websocket_modes_list(
     action_manager = _get_action_manager(hass)
 
     # With no id and no loaded account, answer with no panel rather than an
-    # error, as before accounts were addressable.
+    # error, as before accounts were addressable; with no account to count
+    # targets for, every count is then zero.
     panel_state = None
+    entry_id: str | None = None
     if ENTRY_ID in msg or loaded_abode_entries(hass):
         entry = resolve_ws_entry(hass, connection, msg)
         if entry is None:
             return
-        panel_state = find_abode_alarm_panel(hass, entry.entry_id)
+        entry_id = entry.entry_id
+        panel_state = find_abode_alarm_panel(hass, entry_id)
     active_mode = STATE_TO_MODE.get(panel_state.state) if panel_state else None
 
     # Fetch the full action list once, then bucket per mode below.
@@ -713,10 +716,14 @@ async def websocket_modes_list(
             mode_id, {"name": mode_id.title(), "icon": "mdi:help"}
         )
 
+        # Only this account's targets: another account's panel gates its own.
         in_mode = [
             action
             for action in all_actions
-            if any(mode_id in target.modes for target in action.targets)
+            if any(
+                target.config_entry_id == entry_id and mode_id in target.modes
+                for target in action.targets
+            )
         ]
         action_count = sum(1 for action in in_mode if action.enabled)
         disabled_action_count = len(in_mode) - action_count
@@ -940,6 +947,14 @@ async def websocket_entities_alarms(
         if upper_type is None or upper_type not in TRIGGERABLE_ALARM_TYPES:
             continue
         alarm_type = upper_type.lower()
+        # A target names its account, so a switch with none can't be offered.
+        config_entry = (
+            hass.config_entries.async_get_entry(entry.config_entry_id)
+            if entry.config_entry_id
+            else None
+        )
+        if config_entry is None or config_entry.domain != DOMAIN:
+            continue
 
         # Prefer the live friendly_name; fall back to the curated label rather
         # than a raw entity_id when the entity hasn't written state yet. A type
@@ -957,6 +972,8 @@ async def websocket_entities_alarms(
                 "entity_id": entry.entity_id,
                 "name": friendly_name,
                 "type": alarm_type,
+                "config_entry_id": config_entry.entry_id,
+                "account_title": config_entry.title,
             }
         )
 

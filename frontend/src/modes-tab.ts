@@ -2,6 +2,7 @@ import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { PropertyValues } from 'lit';
 import type { HomeAssistant, AbodeMode, AbodeAction, Mode } from './types';
+import { actionModes } from './types';
 import { fetchModes, fetchActions, setMode } from './api';
 import './abode-modal';
 import './schedules-section';
@@ -387,7 +388,7 @@ export class ModesTab extends LitElement {
     // configured for the mode (#123). Sort enabled first so disabled ones
     // appear at the bottom of the list as a less-prominent group.
     return this._actions
-      .filter((action) => action.modes.includes(modeId))
+      .filter((action) => actionModes(action).includes(modeId))
       .sort((a, b) => Number(b.enabled) - Number(a.enabled));
   }
 

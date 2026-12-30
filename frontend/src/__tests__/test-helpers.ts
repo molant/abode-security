@@ -5,6 +5,7 @@
 import type { LitElement } from 'lit';
 import type {
   HomeAssistant,
+  Account,
   AbodeAction,
   SensorsByCategory,
   AlarmEntity,
@@ -46,6 +47,9 @@ export function createMockHass(
     if (params.type === 'abode_security/entities/alarms') {
       return { alarms: [] };
     }
+    if (params.type === 'abode_security/accounts/list') {
+      return { accounts: createMockAccounts() };
+    }
     if (params.type === 'abode_security/config/get') {
       return { debounce_seconds: 1.0, debug_logging: false };
     }
@@ -75,9 +79,8 @@ export function createMockAction(overrides: Partial<AbodeAction> = {}): AbodeAct
   return {
     id: 'test-action-id',
     name: 'Test Action',
-    modes: ['home'],
     sensor_entity_ids: ['binary_sensor.door'],
-    alarm_entity_ids: ['switch.panic_alarm'],
+    targets: [{ config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['away'] }],
     enabled: true,
     delay_seconds: 0,
     last_triggered: null,
@@ -106,10 +109,31 @@ export function createMockSensors(): SensorsByCategory {
  * Create mock alarm entities.
  */
 export function createMockAlarms(): AlarmEntity[] {
+  const account = { config_entry_id: 'entry-1', account_title: 'Home' };
   return [
-    { entity_id: 'switch.abode_panic_alarm', name: 'Panic Alarm', type: 'panic' },
-    { entity_id: 'switch.abode_fire_alarm', name: 'Fire Alarm', type: 'fire' },
-    { entity_id: 'switch.abode_medical_alarm', name: 'Medical Alarm', type: 'medical' },
+    { entity_id: 'switch.abode_panic_alarm', name: 'Panic Alarm', type: 'panic', ...account },
+    { entity_id: 'switch.abode_fire_alarm', name: 'Fire Alarm', type: 'fire', ...account },
+    {
+      entity_id: 'switch.abode_medical_alarm',
+      name: 'Medical Alarm',
+      type: 'medical',
+      ...account,
+    },
+  ];
+}
+
+/**
+ * Create mock accounts: one loaded account, `entry-1`.
+ */
+export function createMockAccounts(): Account[] {
+  return [
+    {
+      config_entry_id: 'entry-1',
+      title: 'Home',
+      username: 'test@example.com',
+      panel_entity_id: 'alarm_control_panel.abode_alarm',
+      loaded: true,
+    },
   ];
 }
 

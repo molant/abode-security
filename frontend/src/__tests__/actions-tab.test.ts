@@ -72,7 +72,15 @@ describe('ActionsTab', () => {
 
     it('shows mode chips for each action', async () => {
       const hass = createMockHass();
-      const actions = [createMockAction({ modes: ['home', 'away'] })];
+      // The chips are the union of the targets' modes, each shown once.
+      const actions = [
+        createMockAction({
+          targets: [
+            { config_entry_id: 'entry-1', alarm_type: 'PANIC', modes: ['away'] },
+            { config_entry_id: 'entry-2', alarm_type: null, modes: ['home', 'away'] },
+          ],
+        }),
+      ];
 
       const el = await fixture<ActionsTab>(html`
         <abode-actions-tab .hass=${hass}></abode-actions-tab>
