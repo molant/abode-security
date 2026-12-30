@@ -14,6 +14,8 @@ from homeassistant.helpers.storage import Store
 from .action_repair import (
     async_clear_alarm_failed_issue,
     async_clear_untriggerable_alarm_issue,
+    async_raise_migration_dropped_issue,
+    async_raise_migration_unresolved_issue,
     async_raise_untriggerable_alarm_issue,
 )
 from .const import DOMAIN, MAX_TARGETS, TRIGGERABLE_ALARM_TYPES
@@ -23,6 +25,7 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .action_trigger import ActionTriggerCoordinator
+    from .shared_runtime import MigrationsStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +33,8 @@ _LOGGER = logging.getLogger(__name__)
 STORAGE_KEY = "abode_security_actions"
 STORAGE_KEY_V2 = "abode_security_actions_v2"
 STORAGE_VERSION = 1
+# Marker name in the shared MigrationsStore.
+MIGRATION_ACTIONS = "actions"
 VALID_MODES = {"standby", "home", "away"}
 # VALID_MODES has no order; stored modes follow this one.
 MODE_ORDER = ("standby", "home", "away")
@@ -263,8 +268,10 @@ class ActionStore:
         self._store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY_V2)
         self._actions: dict[str, AbodeAction] = {}
 
-    async def async_load(self) -> None:
+    async def async_load(self) -> bool:
         """Load actions from storage, skipping individually corrupt records.
+
+        Returns whether the v2 file exists.
 
         A single bad record (missing key, wrong type, duplicate id, hand-edit,
         partial write) must not lose the rest of the user's actions or crash
@@ -335,6 +342,7 @@ class ActionStore:
             # is clean — avoids momentarily exposing a "cleared" state if a
             # future caller awaits inside this method between the two writes.
             ir.async_delete_issue(self._hass, DOMAIN, REPAIR_ISSUE_CORRUPT_ACTIONS)
+        return data is not None
 
     def _raise_corrupt_issue(self, count: int | None) -> None:
         """Create the repair issue.
@@ -354,6 +362,11 @@ class ActionStore:
                 "count": str(count) if count is not None else "unknown"
             },
         )
+
+    async def async_replace_all(self, actions: list[AbodeAction]) -> None:
+        """Replace every stored action and persist once."""
+        self._actions = {action.id: action for action in actions}
+        await self.async_save()
 
     async def async_save(self) -> None:
         """Save all actions to storage."""
@@ -402,9 +415,38 @@ class ActionManager:
         self._store = ActionStore(hass)
         self._trigger_coordinator: ActionTriggerCoordinator | None = None
 
-    async def async_setup(self) -> None:
-        """Set up the action manager by loading the store."""
-        await self._store.async_load()
+    async def async_setup(
+        self, migrations: MigrationsStore | None = None, entry_id: str | None = None
+    ) -> None:
+        """Load the store, first importing the legacy v1 file once.
+
+        The import needs ``migrations`` and the creating entry's id (the
+        account an event-only fallback target belongs to); without them only
+        the v2 store is loaded.
+        """
+        v2_exists = await self._store.async_load()
+        if v2_exists or migrations is None or entry_id is None:
+            return
+        async with migrations.lock:
+            if migrations.is_done(MIGRATION_ACTIONS):
+                return
+            # Imported here: action_migration builds on this module.
+            from .action_migration import async_load_legacy, convert_v1_records
+
+            legacy = await async_load_legacy(self._hass)
+            if legacy is None:
+                return
+            actions, unresolved, dropped = convert_v1_records(
+                self._hass, legacy, entry_id
+            )
+            await self._store.async_replace_all(actions)
+            await migrations.async_mark_done(MIGRATION_ACTIONS)
+        _LOGGER.info("Imported %d legacy action(s) into targets", len(actions))
+        # Raised only once the import is saved and marked, since it never re-runs.
+        if dropped is not None:
+            async_raise_migration_dropped_issue(self._hass, dropped)
+        if unresolved:
+            async_raise_migration_unresolved_issue(self._hass, unresolved)
 
     def set_trigger_coordinator(
         self, coordinator: ActionTriggerCoordinator | None

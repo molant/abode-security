@@ -108,22 +108,23 @@ docs/ARCHITECTURE.md             # update (ALREADY EXISTS): action model section
 # action_migration.py
 def convert_v1_records(
     hass: HomeAssistant, raw: dict[str, Any], default_entry_id: str
-) -> tuple[list[AbodeAction], list[str]]:
-    """Return converted actions and the names of actions whose alarm could not be resolved."""
+) -> tuple[list[AbodeAction], list[str], str | None]:
+    """Return converted actions, the names of actions whose alarm could not be resolved,
+    and the dropped-record count ("all" for an unreadable file, None for none)."""
 ```
 
-- [ ] Parse each v1 record with the v1 rules: move today's `modes` / `alarm_entity_ids` validation from `AbodeAction.from_dict` into this module unchanged. Records that fail v1 validation are skipped and counted, as the v1 loader does today.
-- [ ] For each v1 action: every `alarm_entity_id` is looked up in the entity registry. `config_entry_id` = the registry entry's `config_entry_id`, `alarm_type` = `manual_alarm_type_for_entity`, `modes` = the v1 `modes`. Deduplicate on `(config_entry_id, alarm_type)`.
-- [ ] An `alarm_entity_id` that does not resolve (missing, not ours, untriggerable type) is left out and the action's name goes in the second return value.
-- [ ] A v1 action whose converted target list is empty becomes one target `{config_entry_id: default_entry_id, alarm_type: None, modes: v1 modes}`. That is exactly what a notification-only v1 action was, and the fallback for one whose alarms were all unresolvable.
-- [ ] Keep `id`, `name`, `sensor_entity_ids`, `enabled`, `delay_seconds`, `last_triggered`, `trigger_count`, `last_outcome` unchanged.
-- [ ] Wire it into `ActionManager.async_setup(migrations: MigrationsStore, entry_id: str)`; `async_acquire_shared` passes `shared.migrations` and the creating entry's id. When the v2 file does not exist, `"actions"` is not done, and the legacy file exists, read the legacy file with a read-only `Store(hass, 1, STORAGE_KEY)`, convert, save v2, mark done. If any names came back unresolved, raise the repair issue `action_migration_alarm_unresolved` (not fixable, warning) listing them. Never write or remove the legacy file.
+- [x] Parse each v1 record with the v1 rules: move today's `modes` / `alarm_entity_ids` validation from `AbodeAction.from_dict` into this module unchanged. Records that fail v1 validation are skipped and counted, as the v1 loader does today, and reported by a one-shot `action_migration_records_dropped` issue (error, not fixable, placeholder `count`) rather than `corrupt_action_records`, which the next clean v2 load would clear. A legacy file without the `{"actions": {...}}` shape imports nothing and raises that issue with `count: "all"`. `convert_v1_records` returns that count as a third item so `async_setup` raises both migration issues itself, after the v2 save and the marker. A converted action over `MAX_TARGETS` keeps the first `MAX_TARGETS` targets and its name goes in the unresolved list. Both migration issues are one-shot (the import never re-runs), and their text says to ignore them once fixed.
+- [x] For each v1 action: every `alarm_entity_id` is looked up in the entity registry. `config_entry_id` = the registry entry's `config_entry_id`, `alarm_type` = `manual_alarm_type_for_entity` (Sub-Phase A removed that helper as unused; this sub-phase brings it back to `helpers.py`), `modes` = the v1 `modes`. Deduplicate on `(config_entry_id, alarm_type)`.
+- [x] An `alarm_entity_id` that does not resolve (missing, not ours, untriggerable type) is left out and the action's name goes in the second return value.
+- [x] A v1 action whose converted target list is empty becomes one target `{config_entry_id: default_entry_id, alarm_type: None, modes: v1 modes}`. That is exactly what a notification-only v1 action was, and the fallback for one whose alarms were all unresolvable.
+- [x] Keep `id`, `name`, `sensor_entity_ids`, `enabled`, `delay_seconds`, `last_triggered`, `trigger_count`, `last_outcome` unchanged.
+- [x] Wire it into `ActionManager.async_setup(migrations: MigrationsStore | None = None, entry_id: str | None = None)` (optional, so tests and callers that only need the v2 store can skip the import); `async_acquire_shared` passes `shared.migrations` and the creating entry's id. When the v2 file does not exist, `"actions"` is not done, and the legacy file exists, read the legacy file with a read-only `Store(hass, 1, STORAGE_KEY)`, convert, save v2, mark done. If any names came back unresolved, raise the repair issue `action_migration_alarm_unresolved` (not fixable, warning) listing them; its strings land here rather than in Sub-Phase D, with the code that raises it. Never write or remove the legacy file.
 
 #### Tests (`tests/test_action_migration.py`)
-- [ ] A v1 action with `alarm_entity_ids=["switch.abode_alarm_panic_alarm"]` (registered, unique_id `area_1-manual-alarm-panic`, entry A) and `modes=["away"]` → one target `{A, "PANIC", ["away"]}`.
-- [ ] A v1 notification-only action (`alarm_entity_ids=[]`, `modes=["home","away"]`) → `{default, None, ["home","away"]}`.
-- [ ] A v1 action whose only alarm entity is not in the registry → the event-only fallback target, its name in the unresolved list, and the repair issue raised.
-- [ ] After `async_setup`, the legacy file's bytes are unchanged and the marker is set. A second `async_setup` (marker set, v2 present) does not re-read the legacy file (patch the read-only Store's `async_load` and assert not called).
+- [x] A v1 action with `alarm_entity_ids=["switch.abode_alarm_panic_alarm"]` (registered, unique_id `area_1-manual-alarm-panic`, entry A) and `modes=["away"]` → one target `{A, "PANIC", ["away"]}`.
+- [x] A v1 notification-only action (`alarm_entity_ids=[]`, `modes=["home","away"]`) → `{default, None, ["home","away"]}`.
+- [x] A v1 action whose only alarm entity is not in the registry → the event-only fallback target, its name in the unresolved list, and the repair issue raised.
+- [x] After `async_setup`, the legacy file's bytes are unchanged and the marker is set. A second `async_setup` (marker set, v2 present) does not re-read the legacy file (patch the read-only Store's `async_load` and assert not called).
 
 ### Sub-Phase C: Per-target gating and execution
 
@@ -169,7 +170,7 @@ def matching_targets(hass: HomeAssistant, action: AbodeAction) -> list[tuple[Act
 - [ ] `ActionManager.async_drop_entry_targets(entry_id)` calls the store method and raises the issue for each returned action.
 - [ ] `async_remove_entry` (`__init__.py`) calls `ActionManager.async_drop_entry_targets` when `hass.data.get(DATA_SHARED)` exists. When it doesn't (this was the last entry, so `async_release_shared` already ran), it builds a temporary `ActionStore(hass)`, calls `async_load`, then `async_drop_entry_targets`, and raises the issue for each returned action. The drop must happen in both cases.
 - [ ] The issue is cleared when the action is deleted or saved with at least one target.
-- [ ] `strings.json` and `translations/en.json`: issue strings for `action_no_targets` (placeholder `action_name`) and `action_migration_alarm_unresolved` (placeholder listing the action names).
+- [ ] `strings.json` and `translations/en.json`: issue strings for `action_no_targets` (placeholder `action_name`). The migration issues' strings landed in Sub-Phase B.
 
 #### Tests
 - [ ] Remove entry B with two entries loaded: an action targeting A and B keeps only A. An action targeting only B is disabled, and the issue `action_no_targets_<id>` exists.
