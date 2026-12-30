@@ -517,7 +517,12 @@ async def websocket_actions_toggle(
         return
 
     action_id = msg["action_id"]
-    action = await action_manager.async_toggle(action_id)
+    try:
+        action = await action_manager.async_toggle(action_id)
+    except ValueError as err:
+        # An action whose accounts were all removed cannot be enabled.
+        connection.send_error(msg["id"], "validation_error", str(err))
+        return
 
     if action is None:
         connection.send_error(msg["id"], "not_found", f"Action {action_id} not found")

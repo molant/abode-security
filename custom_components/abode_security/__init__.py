@@ -35,6 +35,7 @@ from .const import (
 from .helpers import setup_options
 from .services import setup_services
 from .shared_runtime import (
+    DATA_SHARED,
     SharedRuntime,
     _async_teardown_step,
     _teardown_step,
@@ -400,7 +401,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Tear down anything a failed unload left running, then delete the schedules.
+    """Tear down a failed unload's leftovers, delete the schedules, drop targets.
 
     FAILED_UNLOAD is not recoverable, so async_unload_entry is never called
     again for the entry and removal is its only exit short of a restart.  The
@@ -429,6 +430,26 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await _async_teardown_step("schedules store removal", schedules.async_remove())
     # No later load of this entry's store would ever clear it.
     async_clear_corrupt_issue(hass, entry.entry_id)
+    await _async_teardown_step(
+        "action targets removal", _async_drop_action_targets(hass, entry.entry_id)
+    )
+
+
+async def _async_drop_action_targets(hass: HomeAssistant, entry_id: str) -> None:
+    """Drop the account's targets, with or without the shared runtime."""
+    if (shared := hass.data.get(DATA_SHARED)) is not None:
+        await shared.action_manager.async_drop_entry_targets(entry_id)
+        return
+    # The last entry: async_release_shared already ran, so edit the store.
+    # Like any save, this drops records the load found corrupt (already
+    # reported by its repair issue).
+    from .action_manager import ActionStore
+    from .action_repair import async_raise_no_targets_issue
+
+    store = ActionStore(hass)
+    await store.async_load()
+    for action in await store.async_drop_entry_targets(entry_id):
+        async_raise_no_targets_issue(hass, action.id, action.name)
 
 
 async def async_setup_hass_events(hass: HomeAssistant, entry: ConfigEntry) -> None:
