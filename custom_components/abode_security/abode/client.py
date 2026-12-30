@@ -197,7 +197,7 @@ class Client:
         self._auth_count = 0  # Total authentications
         self._auth_generation = 0
         self._auth_failure = None
-        self._expired_generation = None
+        self._expired_generations: set[int] = set()
         # 401 recoveries still in flight, by the login that was rejected
         self._recoveries: dict[int, set[asyncio.Future[None]]] = {}
         self._rejected_paths: dict[tuple[str, str], float] = {}
@@ -1333,7 +1333,7 @@ class Client:
                 if self._is_unexpectedly_empty(method, response):
                     self._empty_reply_cooldown = time.monotonic() + _LOGIN_COOLDOWN
                 elif rejected_generation is not None and 200 <= response.status < 400:
-                    self._expired_generation = rejected_generation
+                    self._expired_generations.add(rejected_generation)
                 return response
             if not await self._session_expired(method, path, response):
                 return response
@@ -1354,12 +1354,12 @@ class Client:
             return False
         generation = response.auth_generation
         # Before the cooldown: a newer login exists, so resending needs none.
-        if generation == self._expired_generation:
+        if generation in self._expired_generations:
             return True
         if self._empty_reply_cooldown > time.monotonic():
             return False
         if path == urls.PANEL:
-            self._expired_generation = generation
+            self._expired_generations.add(generation)
             return True
 
         try:
@@ -1375,15 +1375,15 @@ class Client:
 
         if probed_generation == generation:
             if expired:
-                self._expired_generation = generation
+                self._expired_generations.add(generation)
             return expired
         # Another request logged in during the probe. Its retry is what proves
         # the old login had expired, so wait for that.
-        while generation != self._expired_generation and (
+        while generation not in self._expired_generations and (
             pending := self._recoveries.get(generation)
         ):
             await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-        if generation == self._expired_generation:
+        if generation in self._expired_generations:
             return True
         log.warning(
             "%s %s got an empty reply while the login changed; it may not have run",

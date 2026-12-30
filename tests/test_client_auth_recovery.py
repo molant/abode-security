@@ -580,7 +580,7 @@ async def test_only_a_successful_retry_proves_the_old_login_expired(
 
     await client.send_request(method, "/two", raise_on_error=False)
 
-    assert (client._expired_generation == 0) is proves_expiry
+    assert (0 in client._expired_generations) is proves_expiry
     assert (client._empty_reply_cooldown > 0) is starts_cooldown
 
 
@@ -607,3 +607,33 @@ async def test_cooldown_does_not_block_resending_after_a_proven_expiry():
     assert await response.json() == {"ok": True}
     assert ("put", "/one", "new-token") in seen
     client.login.assert_awaited_once()
+
+
+async def test_expiry_proof_survives_a_second_recovery():
+    client = _client()
+    valid = "token-2"
+    logins = iter(["token-1", "token-2"])
+
+    async def login():
+        client._token = next(logins)
+
+    client.login.side_effect = login
+
+    async def recover_twice():
+        nonlocal valid
+        for valid in ("token-1", "token-2"):
+            await client.send_request("get", "/two")
+
+    def reply(_method, path, token):
+        if path == "/one" and token == "old-token":
+            response = _EmptyResponse()
+            response._barrier = recover_twice
+            return response
+        return _Response(200 if token == valid else 401)
+
+    seen = _requests(client, reply)
+    response = await client.send_request("put", "/one")
+
+    assert await response.json() == {"ok": True}
+    assert seen[-1] == ("put", "/one", "token-2")
+    assert client.login.await_count == 2
