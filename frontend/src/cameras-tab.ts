@@ -1,12 +1,16 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { live } from 'lit/directives/live.js';
 import type { HomeAssistant, AbodeCamera } from './types';
-import { fetchCameras } from './api';
+import { fetchCameras, fetchIntegrationConfig, setIntegrationConfig, wsErrorMessage } from './api';
+
+const MIN_RETENTION_DAYS = 1;
+const MAX_RETENTION_DAYS = 365;
 
 /**
- * Cameras tab — lists every camera entity in Home Assistant. The integration
- * is camera-source-agnostic so any HA camera (Abode, Unifi Protect, generic,
- * …) is a valid deep-link target.
+ * Cameras tab — the shared snapshot retention setting, then every camera
+ * entity in Home Assistant. The integration is camera-source-agnostic so any
+ * HA camera (Abode, Unifi Protect, generic, …) is a valid deep-link target.
  *
  * Each card renders HA's native <ha-camera-stream> (the same element the
  * picture-entity Lovelace card uses with `camera_view: auto`) so auth and
@@ -30,6 +34,10 @@ export class CamerasTab extends LitElement {
   @state() private _loading = true;
   @state() private _error: string | null = null;
   @state() private _unauthorized = false;
+  // Snapshot retention (shared by every account); null until config/get answers.
+  @state() private _retentionDays: number | null = null;
+  @state() private _retentionError: string | null = null;
+  @state() private _retentionSaving = false;
 
   private _abort: AbortController | null = null;
   private _highlightTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -38,6 +46,38 @@ export class CamerasTab extends LitElement {
   static styles = css`
     :host {
       display: block;
+    }
+
+    .retention {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 12px;
+      margin-bottom: 16px;
+      font-size: 14px;
+      color: var(--primary-text-color);
+    }
+
+    .retention input {
+      width: 5em;
+      min-height: 44px;
+      padding: 0 8px;
+      box-sizing: border-box;
+      border: 1px solid var(--divider-color, #e0e0e0);
+      border-radius: 4px;
+      font: inherit;
+      color: var(--primary-text-color);
+      background: var(--card-background-color, #fff);
+    }
+
+    .retention input[aria-invalid='true'] {
+      border-color: var(--error-color, #db4437);
+    }
+
+    .retention-error {
+      flex-basis: 100%;
+      font-size: 12px;
+      color: var(--error-color, #db4437);
     }
 
     .loading,
@@ -126,6 +166,41 @@ export class CamerasTab extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     void this._loadCameras();
+    void this._loadRetention();
+  }
+
+  private async _loadRetention() {
+    try {
+      const config = await fetchIntegrationConfig(this.hass);
+      if (this.isConnected) this._retentionDays = config.snapshot_retention_days;
+    } catch (err) {
+      if (this.isConnected) {
+        this._retentionError = wsErrorMessage(err, 'Failed to load the snapshot setting');
+      }
+    }
+  }
+
+  // Every render puts the saved value back in the field (`live`), so a
+  // rejected entry never stays on screen as if it were in effect.
+  private async _saveRetention(input: HTMLInputElement) {
+    if (this._retentionSaving) return;
+    const days = Number(input.value);
+    if (!Number.isInteger(days) || days < MIN_RETENTION_DAYS || days > MAX_RETENTION_DAYS) {
+      this._retentionError = `Enter a whole number of days from ${MIN_RETENTION_DAYS} to ${MAX_RETENTION_DAYS}`;
+      // The same error twice renders nothing new, so `live` can't reset it.
+      input.value = String(this._retentionDays);
+      return;
+    }
+    this._retentionError = null;
+    this._retentionSaving = true;
+    try {
+      const config = await setIntegrationConfig(this.hass, { snapshot_retention_days: days });
+      this._retentionDays = config.snapshot_retention_days;
+    } catch (err) {
+      this._retentionError = wsErrorMessage(err, 'Failed to save the snapshot setting');
+    } finally {
+      this._retentionSaving = false;
+    }
   }
 
   disconnectedCallback() {
@@ -229,6 +304,43 @@ export class CamerasTab extends LitElement {
   }
 
   render() {
+    return html`${this._renderRetention()}${this._renderCameras()}`;
+  }
+
+  private _renderRetention() {
+    if (this._retentionDays === null && !this._retentionError) return '';
+    // config/set is admin-only; non-admins see the value but can't change it.
+    const readOnly = !this.hass.user?.is_admin;
+    return html`
+      <div class="retention">
+        ${this._retentionDays === null
+          ? ''
+          : html`
+              <label for="retention-days">Keep snapshots for</label>
+              <input
+                id="retention-days"
+                type="number"
+                min=${MIN_RETENTION_DAYS}
+                max=${MAX_RETENTION_DAYS}
+                step="1"
+                .value=${live(String(this._retentionDays))}
+                ?disabled=${readOnly}
+                ?readonly=${this._retentionSaving}
+                aria-busy=${this._retentionSaving ? 'true' : 'false'}
+                aria-describedby="retention-unit"
+                aria-invalid=${this._retentionError ? 'true' : 'false'}
+                @change=${(e: Event) => this._saveRetention(e.target as HTMLInputElement)}
+              />
+              <span id="retention-unit">days</span>
+            `}
+        ${this._retentionError
+          ? html`<div class="retention-error" role="alert">${this._retentionError}</div>`
+          : ''}
+      </div>
+    `;
+  }
+
+  private _renderCameras() {
     if (this._loading) {
       return html`<div class="loading">Loading cameras…</div>`;
     }
