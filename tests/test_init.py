@@ -26,6 +26,7 @@ from custom_components.abode_security.abode.exceptions import (
 from custom_components.abode_security.abode.exceptions import (
     Exception as AbodeException,
 )
+from custom_components.abode_security.action_manager import STORAGE_KEY_V2
 from custom_components.abode_security.const import (
     CONF_ENABLE_EVENTS,
     CONF_POLLING,
@@ -717,25 +718,28 @@ async def test_late_setup_failure_unloads_the_forwarded_platforms(
     assert state is None or state.state == "unavailable"
 
 
-async def test_unloading_one_of_two_entries_keeps_the_other_running(
-    hass: HomeAssistant,
-    mock_abode,  # noqa: ARG001
-) -> None:
-    """The shared coordinator and the other account's schedules stay up.
+async def _setup_entries_without_platforms(
+    hass: HomeAssistant, *entry_ids: str
+) -> list[MockConfigEntry]:
+    """Load several entries at once.
 
-    Both entries share the one mock_abode client, so platforms are not
-    forwarded: their unique_ids would collide until Phase 6.
+    They share the one mock_abode client, so platforms are not forwarded:
+    their unique_ids would collide until Phase 6.
     """
     entries = [
         MockConfigEntry(
             domain=DOMAIN,
-            data={CONF_USERNAME: user, CONF_PASSWORD: "password", CONF_POLLING: False},
+            entry_id=entry_id,
+            data={
+                CONF_USERNAME: f"{entry_id}@example.com",
+                CONF_PASSWORD: "password",
+                CONF_POLLING: False,
+            },
         )
-        for user in ("a@example.com", "b@example.com")
+        for entry_id in entry_ids
     ]
     for entry in entries:
         entry.add_to_hass(hass)
-
     mock_sio = MagicMock()
     mock_sio.SocketIO.return_value.stop = AsyncMock()
     with (
@@ -746,27 +750,104 @@ async def test_unloading_one_of_two_entries_keeps_the_other_running(
             if entry.state is not ConfigEntryState.LOADED:
                 assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-        assert all(e.state is ConfigEntryState.LOADED for e in entries)
+    assert all(e.state is ConfigEntryState.LOADED for e in entries)
+    return entries
 
-        first, second = entries
-        shared = hass.data[DATA_SHARED]
-        second_manager = second.runtime_data.schedule_manager
-        stop = AsyncMock()
-        shutdown = AsyncMock()
-        with (
-            patch.object(shared.trigger, "async_stop", stop),
-            patch.object(second_manager, "async_shutdown", shutdown),
-        ):
-            assert await hass.config_entries.async_unload(first.entry_id)
 
-        stop.assert_not_called()
-        shutdown.assert_not_called()
-        assert hass.data[DATA_SHARED] is shared
-        assert shared.entry_ids == {second.entry_id}
-        assert second.runtime_data.schedule_manager is second_manager
+async def test_unloading_one_of_two_entries_keeps_the_other_running(
+    hass: HomeAssistant,
+    mock_abode,  # noqa: ARG001
+) -> None:
+    """The shared coordinator and the other account's schedules stay up."""
+    first, second = await _setup_entries_without_platforms(hass, "entry-a", "entry-b")
+    shared = hass.data[DATA_SHARED]
+    second_manager = second.runtime_data.schedule_manager
+    stop = AsyncMock()
+    shutdown = AsyncMock()
+    with (
+        patch.object(shared.trigger, "async_stop", stop),
+        patch.object(second_manager, "async_shutdown", shutdown),
+    ):
+        assert await hass.config_entries.async_unload(first.entry_id)
 
-        assert await hass.config_entries.async_unload(second.entry_id)
+    stop.assert_not_called()
+    shutdown.assert_not_called()
+    assert hass.data[DATA_SHARED] is shared
+    assert shared.entry_ids == {second.entry_id}
+    assert second.runtime_data.schedule_manager is second_manager
+
+    assert await hass.config_entries.async_unload(second.entry_id)
     assert DATA_SHARED not in hass.data
+
+
+def _seed_actions(hass_storage, actions: dict[str, list[str]]) -> None:
+    """Store event-only actions, each targeting the named entries."""
+    hass_storage[STORAGE_KEY_V2] = {
+        "version": 1,
+        "key": STORAGE_KEY_V2,
+        "data": {
+            "actions": {
+                action_id: {
+                    "id": action_id,
+                    "name": action_id,
+                    "sensor_entity_ids": ["binary_sensor.door"],
+                    "targets": [
+                        {"config_entry_id": e, "alarm_type": None, "modes": ["away"]}
+                        for e in entry_ids
+                    ],
+                    "enabled": True,
+                    "delay_seconds": 0,
+                    "last_triggered": None,
+                    "trigger_count": 0,
+                }
+                for action_id, entry_ids in actions.items()
+            }
+        },
+    }
+
+
+def _stored_targets(hass_storage, action_id: str) -> list[str]:
+    record = hass_storage[STORAGE_KEY_V2]["data"]["actions"][action_id]
+    return [t["config_entry_id"] for t in record["targets"]]
+
+
+async def test_removing_one_of_two_entries_drops_its_action_targets(
+    hass: HomeAssistant,
+    mock_abode,  # noqa: ARG001
+    hass_storage,
+) -> None:
+    _seed_actions(hass_storage, {"both": ["entry-a", "entry-b"], "only-b": ["entry-b"]})
+    await _setup_entries_without_platforms(hass, "entry-a", "entry-b")
+
+    await hass.config_entries.async_remove("entry-b")
+    await hass.async_block_till_done()
+
+    manager = hass.data[DATA_SHARED].action_manager
+    both = await manager.async_get("both")
+    assert [t.config_entry_id for t in both.targets] == ["entry-a"]
+    only_b = await manager.async_get("only-b")
+    assert only_b.targets == []
+    assert only_b.enabled is False
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "action_no_targets_only-b")
+
+
+async def test_removing_the_last_entry_drops_its_targets_on_disk(
+    hass: HomeAssistant,
+    mock_abode,  # noqa: ARG001
+    hass_storage,
+) -> None:
+    """The shared runtime is gone by then, so the store is edited directly."""
+    _seed_actions(hass_storage, {"both": ["entry-a", "entry-x"], "only-a": ["entry-a"]})
+    await _setup_entries_without_platforms(hass, "entry-a")
+
+    await hass.config_entries.async_remove("entry-a")
+    await hass.async_block_till_done()
+
+    assert DATA_SHARED not in hass.data
+    assert _stored_targets(hass_storage, "both") == ["entry-x"]
+    assert _stored_targets(hass_storage, "only-a") == []
+    assert hass_storage[STORAGE_KEY_V2]["data"]["actions"]["only-a"]["enabled"] is False
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "action_no_targets_only-a")
 
 
 async def test_config_set_retention_applies_at_the_next_purge(

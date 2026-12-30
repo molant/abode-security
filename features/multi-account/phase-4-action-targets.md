@@ -171,16 +171,18 @@ def matching_targets(hass: HomeAssistant, action: AbodeAction) -> list[tuple[Act
 
 ### Sub-Phase D: Account removal drops targets
 
-- [ ] `ActionStore.async_drop_entry_targets(entry_id) -> list[AbodeAction]` removes that entry's targets from every action, sets `enabled=False` on each action left with zero targets, saves once, and returns the actions left with zero targets.
-- [ ] `action_repair.async_raise_no_targets_issue(hass, action_id, action_name)` raises `action_no_targets_<action_id>` (not fixable, warning, placeholder `action_name`); `async_clear_no_targets_issue(hass, action_id)` deletes it.
-- [ ] `ActionManager.async_drop_entry_targets(entry_id)` calls the store method and raises the issue for each returned action.
-- [ ] `async_remove_entry` (`__init__.py`) calls `ActionManager.async_drop_entry_targets` when `hass.data.get(DATA_SHARED)` exists. When it doesn't (this was the last entry, so `async_release_shared` already ran), it builds a temporary `ActionStore(hass)`, calls `async_load`, then `async_drop_entry_targets`, and raises the issue for each returned action. The drop must happen in both cases.
-- [ ] The issue is cleared when the action is deleted or saved with at least one target.
-- [ ] `strings.json` and `translations/en.json`: issue strings for `action_no_targets` (placeholder `action_name`). The migration issues' strings landed in Sub-Phase B.
+- [x] `ActionStore.async_drop_entry_targets(entry_id) -> list[AbodeAction]` removes that entry's targets from every action, sets `enabled=False` on each action left with zero targets, saves once, and returns the actions left with zero targets. It saves only when something changed, so removing an account with no actions does not create the v2 file.
+- [x] A disabled action may hold zero targets: `AbodeAction.from_dict` accepts an empty list when `enabled` is false (`parse_targets(..., allow_empty=True)`), else the next load would drop the emptied action as corrupt along with its issue. `async_update` rejects enabling an action with no targets, and `actions/toggle` returns that as `validation_error`. Create and update still require 1–`MAX_TARGETS` supplied targets.
+- [x] `action_repair.async_raise_no_targets_issue(hass, action_id, action_name)` raises `action_no_targets_<action_id>` (not fixable, warning, persistent since only removal raises it, placeholder `action_name`); `async_clear_no_targets_issue(hass, action_id)` deletes it.
+- [x] `ActionManager.async_drop_entry_targets(entry_id)` calls the store method and raises the issue for each returned action.
+- [x] `async_remove_entry` (`__init__.py`) calls `ActionManager.async_drop_entry_targets` when `hass.data.get(DATA_SHARED)` exists. When it doesn't (this was the last entry, so `async_release_shared` already ran), it builds a temporary `ActionStore(hass)`, calls `async_load`, then `async_drop_entry_targets`, and raises the issue for each returned action. The drop must happen in both cases.
+- [x] The issue is cleared when the action is deleted or saved with at least one target.
+- [x] `strings.json` and `translations/en.json`: issue strings for `action_no_targets` (placeholder `action_name`). The migration issues' strings landed in Sub-Phase B.
 
 #### Tests
-- [ ] Remove entry B with two entries loaded: an action targeting A and B keeps only A. An action targeting only B is disabled, and the issue `action_no_targets_<id>` exists.
-- [ ] Remove the last entry: the v2 file on disk no longer contains that entry's targets (read the store data after removal).
+- [x] Remove entry B with two entries loaded: an action targeting A and B keeps only A. An action targeting only B is disabled, and the issue `action_no_targets_<id>` exists.
+- [x] Remove the last entry: the v2 file on disk no longer contains that entry's targets (read the store data after removal).
+- [x] `test_action_manager.py`: the emptied action survives a reload, cannot be enabled, and its issue clears on save with a target and on delete; dropping nothing writes nothing.
 
 ### Sub-Phase E: WebSocket and frontend adapter
 
