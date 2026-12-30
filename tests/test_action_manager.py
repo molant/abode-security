@@ -1419,3 +1419,102 @@ class TestActionTargets:
         found = await manager.async_get_for_sensor("binary_sensor.door")
 
         assert [action.id for action in found] == [watching.id]
+
+
+def _no_targets_issue(hass, action_id: str):
+    return ir.async_get(hass).async_get_issue(DOMAIN, f"action_no_targets_{action_id}")
+
+
+@pytest.mark.usefixtures("mock_abode", "abode_entries")
+class TestDropEntryTargets:
+    """Removing an account drops its targets from every action."""
+
+    @pytest.fixture
+    async def manager(self, hass) -> ActionManager:
+        manager = ActionManager(hass)
+        await manager.async_setup()
+        return manager
+
+    async def _only_b(self, manager: ActionManager) -> AbodeAction:
+        return await manager.async_create(
+            name="Only B",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[target("entry-b", None)],
+        )
+
+    async def test_an_action_left_empty_is_disabled_kept_and_reported(
+        self, hass, manager
+    ) -> None:
+        both = await manager.async_create(
+            name="Both",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[target("entry-a", None), target("entry-b", None)],
+        )
+        only_b = await self._only_b(manager)
+
+        await manager.async_drop_entry_targets("entry-b")
+
+        kept = await manager.async_get(both.id)
+        assert kept is not None
+        assert [t.config_entry_id for t in kept.targets] == ["entry-a"]
+        assert kept.enabled is True
+        assert _no_targets_issue(hass, both.id) is None
+        emptied = await manager.async_get(only_b.id)
+        assert emptied is not None
+        assert emptied.targets == []
+        assert emptied.enabled is False
+        issue = _no_targets_issue(hass, only_b.id)
+        assert issue is not None
+        assert issue.severity is ir.IssueSeverity.WARNING
+        assert not issue.is_fixable
+        # Raised only at removal, so it has to survive a restart.
+        assert issue.is_persistent
+        assert issue.translation_placeholders == {"action_name": "Only B"}
+
+    async def test_the_emptied_action_survives_a_reload(self, hass, manager) -> None:
+        """Otherwise the next load would drop it as corrupt, issue and all."""
+        only_b = await self._only_b(manager)
+        await manager.async_drop_entry_targets("entry-b")
+
+        reloaded = ActionStore(hass)
+        await reloaded.async_load()
+
+        action = reloaded.get(only_b.id)
+        assert action is not None
+        assert action.targets == []
+        assert _get_repair_issue(hass) is None
+
+    async def test_an_emptied_action_cannot_be_enabled(self, manager) -> None:
+        only_b = await self._only_b(manager)
+        await manager.async_drop_entry_targets("entry-b")
+
+        with pytest.raises(ValueError, match="target"):
+            await manager.async_toggle(only_b.id)
+
+    async def test_saving_with_a_target_clears_the_issue(self, hass, manager) -> None:
+        only_b = await self._only_b(manager)
+        await manager.async_drop_entry_targets("entry-b")
+
+        await manager.async_update(
+            only_b.id, targets=[target("entry-a", None)], enabled=True
+        )
+
+        assert _no_targets_issue(hass, only_b.id) is None
+
+    async def test_deleting_clears_the_issue(self, hass, manager) -> None:
+        only_b = await self._only_b(manager)
+        await manager.async_drop_entry_targets("entry-b")
+
+        await manager.async_delete(only_b.id)
+
+        assert _no_targets_issue(hass, only_b.id) is None
+
+    async def test_nothing_to_drop_does_not_write(self, hass, hass_storage) -> None:
+        """Removing an account with no actions must not create the v2 file."""
+        store = ActionStore(hass)
+        await store.async_load()
+
+        assert await store.async_drop_entry_targets("entry-b") == []
+        await hass.async_block_till_done()
+
+        assert STORAGE_KEY_V2 not in hass_storage

@@ -13,10 +13,12 @@ from homeassistant.helpers.storage import Store
 
 from .action_repair import (
     async_clear_alarm_failed_issue,
+    async_clear_no_targets_issue,
     async_clear_untriggerable_alarm_issue,
     async_raise_migration_dropped_issue,
     async_raise_migration_truncated_issue,
     async_raise_migration_unresolved_issue,
+    async_raise_no_targets_issue,
     async_raise_untriggerable_alarm_issue,
 )
 from .const import DOMAIN, MAX_TARGETS, TRIGGERABLE_ALARM_TYPES
@@ -110,10 +112,16 @@ class ActionTarget:
         )
 
 
-def parse_targets(raw: Any) -> list[ActionTarget]:
-    """Validate an action's raw target list; raises ``ValueError``."""
-    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_TARGETS:
-        raise ValueError(f"targets must be a list of 1 to {MAX_TARGETS} targets")
+def parse_targets(raw: Any, *, allow_empty: bool = False) -> list[ActionTarget]:
+    """Validate an action's raw target list; raises ``ValueError``.
+
+    ``allow_empty`` is for a disabled action whose account was removed.
+    """
+    minimum = 0 if allow_empty else 1
+    if not isinstance(raw, list) or not minimum <= len(raw) <= MAX_TARGETS:
+        raise ValueError(
+            f"targets must be a list of {minimum} to {MAX_TARGETS} targets"
+        )
     targets = [ActionTarget.from_dict(item) for item in raw]
     pairs = [(t.config_entry_id, t.alarm_type) for t in targets]
     if len(set(pairs)) != len(pairs):
@@ -254,7 +262,9 @@ class AbodeAction:
         "skip this record, keep loading the rest"; see ``ActionStore.async_load``.
         """
         fields = parse_common_fields(data)
-        return cls(**fields, targets=parse_targets(data.get("targets")))
+        # Removing an account can leave a disabled action with no targets.
+        targets = parse_targets(data.get("targets"), allow_empty=not fields["enabled"])
+        return cls(**fields, targets=targets)
 
 
 class ActionStore:
@@ -394,6 +404,28 @@ class ActionStore:
         del self._actions[action_id]
         await self.async_save()
         return True
+
+    async def async_drop_entry_targets(self, entry_id: str) -> list[AbodeAction]:
+        """Remove one account's targets from every action; return those left empty.
+
+        An action left with no target is disabled. Saves only if anything changed.
+        """
+        emptied: list[AbodeAction] = []
+        changed = False
+        for action in list(self._actions.values()):
+            kept = [t for t in action.targets if t.config_entry_id != entry_id]
+            if len(kept) == len(action.targets):
+                continue
+            changed = True
+            updated = replace(
+                action, targets=kept, enabled=action.enabled and bool(kept)
+            )
+            self._actions[action.id] = updated
+            if not kept:
+                emptied.append(updated)
+        if changed:
+            await self.async_save()
+        return emptied
 
     def get(self, action_id: str) -> AbodeAction | None:
         """Get an action by ID from cache."""
@@ -647,17 +679,22 @@ class ActionManager:
         if "targets" in kwargs:
             targets = parse_targets(kwargs["targets"])
         self._validate_action(name, sensor_entity_ids, delay_seconds, targets)
+        new_targets = targets if targets is not None else action.targets
+        if enabled and not new_targets:
+            raise ValueError("an action needs at least one target to be enabled")
         self._warn_missing_entities(sensor_entity_ids)
 
         updated_action = replace(
             action,
             name=name,
             sensor_entity_ids=sensor_entity_ids,
-            targets=targets if targets is not None else action.targets,
+            targets=new_targets,
             enabled=enabled,
             delay_seconds=delay_seconds,
         )
         await self._store.async_add(updated_action)
+        if targets is not None:
+            async_clear_no_targets_issue(self._hass, action_id)
 
         # Cancel pending delays if action was disabled
         if self._trigger_coordinator and not enabled and action.enabled:
@@ -681,8 +718,17 @@ class ActionManager:
             # Otherwise a permanent, non-fixable ERROR repair issue is left
             # behind naming an action that no longer exists.
             async_clear_alarm_failed_issue(self._hass, action_id)
+            async_clear_no_targets_issue(self._hass, action_id)
             self.async_audit_alarm_targets()
         return removed
+
+    async def async_drop_entry_targets(self, entry_id: str) -> None:
+        """Drop a removed account's targets; report each action left with none."""
+        for action in await self._store.async_drop_entry_targets(entry_id):
+            if self._trigger_coordinator:
+                self._trigger_coordinator.cancel_pending_for_action(action.id)
+            async_raise_no_targets_issue(self._hass, action.id, action.name)
+        self.async_audit_alarm_targets()
 
     async def async_get_for_sensor(self, entity_id: str) -> list[AbodeAction]:
         """Get enabled actions that watch the given sensor."""

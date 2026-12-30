@@ -62,6 +62,7 @@ REPAIR_ISSUE_SCHEDULE_FIRE_FAILED = "schedule_fire_failed"
 
 # Actions repair issues
 REPAIR_ISSUE_ACTION_ALARM_FAILED = "action_alarm_failed"
+REPAIR_ISSUE_ACTION_NO_TARGETS = "action_no_targets"
 REPAIR_ISSUE_UNTRIGGERABLE_ALARM = "action_untriggerable_alarm"
 REPAIR_ISSUE_MIGRATION_ALARM_UNRESOLVED = "action_migration_alarm_unresolved"
 REPAIR_ISSUE_MIGRATION_RECORDS_DROPPED = "action_migration_records_dropped"
