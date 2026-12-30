@@ -3,14 +3,7 @@
  */
 
 import type { LitElement } from 'lit';
-import type {
-  HomeAssistant,
-  Account,
-  AbodeAction,
-  SensorsByCategory,
-  AlarmEntity,
-  AbodeMode,
-} from '../types';
+import type { HomeAssistant, Account, AbodeAction, SensorsByCategory, AbodeMode } from '../types';
 
 /**
  * Create a mock HomeAssistant object.
@@ -43,9 +36,6 @@ export function createMockHass(
     }
     if (params.type === 'abode_security/entities/sensors') {
       return { sensors: {} };
-    }
-    if (params.type === 'abode_security/entities/alarms') {
-      return { alarms: [] };
     }
     if (params.type === 'abode_security/accounts/list') {
       return { accounts: createMockAccounts() };
@@ -103,23 +93,6 @@ export function createMockSensors(): SensorsByCategory {
     ],
     window: [{ entity_id: 'binary_sensor.kitchen_window', name: 'Kitchen Window', state: 'off' }],
   };
-}
-
-/**
- * Create mock alarm entities.
- */
-export function createMockAlarms(): AlarmEntity[] {
-  const account = { config_entry_id: 'entry-1', account_title: 'Home' };
-  return [
-    { entity_id: 'switch.abode_panic_alarm', name: 'Panic Alarm', type: 'panic', ...account },
-    { entity_id: 'switch.abode_fire_alarm', name: 'Fire Alarm', type: 'fire', ...account },
-    {
-      entity_id: 'switch.abode_medical_alarm',
-      name: 'Medical Alarm',
-      type: 'medical',
-      ...account,
-    },
-  ];
 }
 
 /**
