@@ -10,7 +10,7 @@ import type {
   SensorEntity,
   AlarmEntity,
 } from './types';
-import { MODES, getEntityState, isUnavailableState } from './types';
+import { ALARM_LABELS, MODES, MODE_LABELS, getEntityState, isUnavailableState } from './types';
 import {
   fetchSensors,
   fetchAlarms,
@@ -21,15 +21,6 @@ import {
 } from './api';
 import './abode-modal';
 import { themedFormControls } from './form-controls';
-
-// "SILENT_PANIC" → "Silent Panic".
-function alarmTypeLabel(type: AlarmType): string {
-  return type
-    .toLowerCase()
-    .split('_')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ');
-}
 
 // "Toggle membership of `value` in a string array" — pure, no `this` access,
 // so it lives at module scope rather than as a static method. Returns a new
@@ -996,7 +987,7 @@ export class ActionEditor extends LitElement {
                   .checked=${this._modes.includes(mode)}
                   @change=${() => this._toggleMode(mode)}
                 />
-                ${mode.charAt(0).toUpperCase() + mode.slice(1)}
+                ${MODE_LABELS[mode]}
               </label>
             `,
           )}
@@ -1314,7 +1305,7 @@ export class ActionEditor extends LitElement {
           ? html`
               <label class="unlisted-alarm">
                 <input type="radio" name="abode-action-alarm" value="" .checked=${true} />
-                ${alarmTypeLabel(stored.alarm_type)} (switch not available)
+                ${ALARM_LABELS[stored.alarm_type]} (switch not available)
               </label>
             `
           : nothing}
