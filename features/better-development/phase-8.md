@@ -100,7 +100,7 @@ Or use HA's built-in logs:
 pytest tests/ -v
 
 # Integration tests (requires mock server)
-docker-compose up -d mock-abode
+docker compose up -d mock-abode
 pytest tests/integration/ -v
 
 # Run specific test file
@@ -184,7 +184,7 @@ npm run watch
 
 **Run with UI** (for debugging):
 ```bash
-docker-compose up -d
+docker compose up -d
 npm run test:e2e:ui
 ```
 
@@ -222,7 +222,7 @@ pytest tests/test_config_flow.py -v
 - **Use**: Realistic API interaction testing
 
 ```bash
-docker-compose up -d mock-abode
+docker compose up -d mock-abode
 pytest tests/integration/ -v
 ```
 
@@ -446,13 +446,13 @@ docker logs -f abode-dev-ha
 ```
 
 **Common issues**:
-- Mock server not running: `docker-compose ps` (check both containers)
+- Mock server not running: `docker compose ps` (check both containers)
 - Wrong API URL: `docker exec abode-dev-ha env | grep ABODE`
 - Syntax error in code: Check logs for Python tracebacks
 
 **Solution**:
 ```bash
-docker-compose restart
+docker compose restart
 docker logs -f abode-dev-ha
 ```
 
@@ -481,13 +481,13 @@ curl -X POST http://localhost:8000/api/test/reset
 ```
 
 **Common issues**:
-- Mock server not running: `docker-compose up -d mock-abode`
+- Mock server not running: `docker compose up -d mock-abode`
 - Stale test state: Reset mock server between tests
 - Python version mismatch: `python --version` (should be 3.11+)
 
 **Solution**:
 ```bash
-docker-compose restart mock-abode
+docker compose restart mock-abode
 pytest tests/ --tb=short
 ```
 
@@ -510,8 +510,8 @@ curl http://localhost:8123
 ### Docker issues
 **Containers won't start**:
 ```bash
-docker-compose down
-docker-compose up --build
+docker compose down
+docker compose up --build
 ```
 
 **Port conflicts**:
@@ -522,8 +522,8 @@ lsof -i :8000  # Check what's using port 8000
 
 **Clean everything**:
 ```bash
-docker-compose down -v  # Remove volumes too
-docker-compose up --build
+docker compose down -v  # Remove volumes too
+docker compose up --build
 ```
 
 ## Production Deployment
@@ -723,9 +723,9 @@ npm run test:e2e:ui             # Interactive debug mode
 
 **Docker**:
 ```bash
-docker-compose up               # Start environment
-docker-compose restart          # Restart services
-docker-compose down             # Stop and remove containers
+docker compose up               # Start environment
+docker compose restart          # Restart services
+docker compose down             # Stop and remove containers
 ```
 
 ### Project Structure

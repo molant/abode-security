@@ -139,6 +139,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             False,
             False,
             cookie_store=CookieStore(hass, username),
+            retry_count=options.retry_count,
         )
 
         # Initialize async session and perform login + device/automation fetch

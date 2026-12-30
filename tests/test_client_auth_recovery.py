@@ -39,8 +39,8 @@ class _Response:
         return '{"message":"expired"}' if self.status == 401 else '{"ok":true}'
 
 
-def _client():
-    client = Client("user@example.com", "password")
+def _client(**kwargs):
+    client = Client("user@example.com", "password", **kwargs)
     client._initialized = True
     client._token = "old-token"
     client._oauth_token = "old-oauth"
@@ -92,6 +92,16 @@ async def test_second_unauthorized_response_does_not_retry_again(raise_on_error)
         assert await response.text() == '{"message":"expired"}'
 
     assert client._session.get.call_count == 2
+    client.login.assert_awaited_once()
+
+
+async def test_expired_login_is_refreshed_with_retries_turned_off():
+    client = _client(retry_count=0)
+    client._session.get.side_effect = [_Response(401), _Response(200)]
+
+    response = await client.send_request("get", "/panel")
+
+    assert response.status == 200
     client.login.assert_awaited_once()
 
 

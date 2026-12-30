@@ -205,7 +205,7 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Start Docker services
-        run: docker-compose up -d
+        run: docker compose up -d
 
       - name: Wait for Home Assistant
         run: |
@@ -242,16 +242,16 @@ jobs:
 
       - name: Stop Docker services
         if: always()
-        run: docker-compose down
+        run: docker compose down
 
       - name: Show logs on failure
         if: failure()
         run: |
           echo "::group::Home Assistant Logs"
-          docker-compose logs homeassistant || true
+          docker compose logs homeassistant || true
           echo "::endgroup::"
           echo "::group::Mock Server Logs"
-          docker-compose logs mock-abode || true
+          docker compose logs mock-abode || true
           echo "::endgroup::"
 ```
 
@@ -363,7 +363,7 @@ npm run build
 - Download artifacts from failed workflow
 - View Playwright report and videos
 - Run locally: `npm run test:e2e:ui`
-- Check docker-compose logs for HA/mock server issues
+- Check docker compose logs for HA/mock server issues
 ```
 
 ### 7.5 Add CI-specific configuration
@@ -499,7 +499,7 @@ npm run test:e2e
 - Increase timeouts for HA startup
 - Check Docker availability in CI environment
 - May need GitHub-hosted runners with Docker support
-- Consider using docker-compose v2 syntax
+- Consider using docker compose v2 syntax
 
 **Badge not updating**:
 - Clear browser cache

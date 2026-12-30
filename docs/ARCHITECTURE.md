@@ -64,7 +64,7 @@ REST API gateway with session management:
 
 - **Async HTTP** via `aiohttp` with connection pooling
 - **Session lifecycle**: login on demand when a request shows the session has expired; cookies and device ID persist across restarts (`cookie_store.py`)
-- **Retry logic**: 3 attempts, exponential backoff, rate-limit (429) detection
+- **Retry logic**: one attempt plus up to the Retry Count option's retries, exponential backoff, rate-limit (429) detection
 - **Auth**: token management, MFA support, cookie sync to SocketIO
 
 ### EventController (`abode/event_controller.py`)

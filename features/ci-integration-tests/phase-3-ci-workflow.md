@@ -58,7 +58,7 @@ The design decisions baked into it are still correct:
 - **Workflow owns the mock-server container lifecycle**.
   `tests/conftest.py`'s session-scope `mock_server` fixture detects an
   already-running server at `MOCK_SERVER_URL` and skips its own
-  `docker-compose` call — so the workflow can start/stop the container
+  `docker compose` call — so the workflow can start/stop the container
   in dedicated steps, giving clear failure attribution between "server
   failed to boot" and "tests failed against running server".
 - **`-o addopts="--cov=... --cov-report=..."` explicitly overrides
@@ -134,7 +134,7 @@ If `actionlint` is available locally:
 actionlint .github/workflows/tests.yaml
 ```
 
-## Step 3.3 — Confirm the docker-compose service name
+## Step 3.3 — Confirm the docker compose service name
 
 The job references `mock-abode` in the `docker compose up -d --build mock-abode`
 and `logs` commands. Confirm the service name hasn't drifted:

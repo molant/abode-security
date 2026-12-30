@@ -16,7 +16,7 @@ export async function resetMockServer() {
     console.error('Failed to reset mock server:', errorMessage);
     throw new Error(
       `Mock server not responding at ${MOCK_API_URL}. ` +
-      'Ensure docker-compose is running.'
+      'Ensure docker is running.'
     );
   }
 }

@@ -25,7 +25,7 @@ fi
 cleanup() {
     echo ""
     echo "Stopping mock server..."
-    docker-compose down > /dev/null 2>&1 || true
+    docker compose down > /dev/null 2>&1 || true
 }
 
 # Register cleanup function to run on exit
@@ -33,7 +33,7 @@ trap cleanup EXIT
 
 # Start mock server
 echo "Starting mock server..."
-docker-compose up -d
+docker compose up -d
 
 # Wait for mock server to be ready
 echo "Waiting for mock server to be ready..."
