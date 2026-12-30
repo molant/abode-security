@@ -1,5 +1,5 @@
 ---
-status: pending
+status: done
 ---
 
 # Phase 4: Action targets
@@ -201,18 +201,20 @@ def matching_targets(hass: HomeAssistant, action: AbodeAction) -> list[tuple[Act
 
 ### Sub-Phase F: Docs
 
-- [ ] `docs/notifications.md`: document `targets`, the outcome values, and the `mode` / `severity` rules from the README. State that an action fires no event when no target matches.
-- [ ] `docs/ARCHITECTURE.md`: action model section (targets, per-target gating, v2 store, migration).
+- [x] `docs/notifications.md`: document `targets`, the outcome values, and the `mode` / `severity` rules from the README. State that an action fires no event when no target matches.
+- [x] `docs/ARCHITECTURE.md`: action model section (targets, per-target gating, v2 store, migration).
 
 ### Build Verification (required before marking phase complete)
 
-- [ ] `./scripts/check.sh`: zero errors. Read the whole output.
-- [ ] `uv run pytest -m integration`: no new failures compared with the baseline. `test_actions_integration.py` must be ported, not skipped.
-- [ ] `cd frontend && npm test`, plus lint, format check, typecheck and build as CI runs them (`.github/workflows/tests.yaml`). `git diff --exit-code custom_components/abode_security/www/` is clean after the build.
-- [ ] `grep -rn "alarm_entity_ids\|\.modes\b" custom_components/ frontend/src/` matches only `action_migration.py`, target-level `.modes`, and schedule code.
-- [ ] Mark `status: done` only after all of the above pass.
+- [x] `./scripts/check.sh`: zero errors. Read the whole output.
+- [x] `uv run pytest -m integration`: no new failures compared with the baseline. `test_actions_integration.py` must be ported, not skipped. (110 passed; the 8 `test_socketio_push.py` failures are the local-only baseline ones. `test_actions_integration.py`'s account is now LOADED, since `modes/list` counts only the resolved account's targets.)
+- [x] `cd frontend && npm test`, plus lint, format check, typecheck and build as CI runs them (`.github/workflows/tests.yaml`). `git diff --exit-code custom_components/abode_security/www/` is clean after the build.
+- [x] `grep -rn "alarm_entity_ids\|\.modes\b" custom_components/ frontend/src/` matches only `action_migration.py`, target-level `.modes`, and schedule code. (Also the `modes/list` response field, CSS class names and test assertions that the old fields are absent.)
+- [x] Mark `status: done` only after all of the above pass.
 
 ### Manual Verification with MCP Tools
+
+Skipped: no Docker in this environment. Tracked in `features/pending.md`.
 
 - [ ] Dev instance on `main`: create two actions, one with Panic in Away, one notification-only in Home, and run `shasum config/.storage/abode_security_actions`. Switch to this branch and run `docker compose restart homeassistant`. Both actions appear unchanged in the panel (browser MCP), the checksum is unchanged, and `config/.storage/abode_security_actions_v2` exists.
 - [ ] Use each action's Test button. The Panic one turns on the panic switch, and the notification-only one fires the event (watch Developer tools → Events for `abode_security.action_triggered` and check the `targets` field).

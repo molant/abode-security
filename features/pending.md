@@ -143,6 +143,14 @@ The frontend panel (`frontend/src/abode-panel.ts`) currently implements Actions 
       with MCP Tools". They check that the Modes tab still finds the real
       panel now that the lookup is per account with no entity_id fallback.
 
+- [ ] Run the multi-account Phase 4 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the steps are in
+      `multi-account/phase-4-action-targets.md` under "Manual Verification
+      with MCP Tools". They are the only end-to-end check that existing
+      actions survive the import into targets with the legacy file untouched,
+      and that the Test button still arms the panic switch and fires the
+      event with `targets`.
+
 ## Documentation
 
 - [ ] Add API documentation for frontend components

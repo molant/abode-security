@@ -55,7 +55,7 @@
   "issues": {
     "corrupt_action_records": {
       "title": "Abode Security: corrupt action records detected",
-      "description": "Records dropped: {count}. One or more entries in `.storage/abode_security_actions.json` could not be loaded and were skipped. Any remaining actions are still active. Inspect the file or recreate the affected actions from the Actions panel. See Home Assistant logs for per-record details."
+      "description": "Records dropped: {count}. One or more entries in `.storage/abode_security_actions_v2` could not be loaded and were skipped. Any remaining actions are still active. Inspect the file or recreate the affected actions from the Actions panel. See Home Assistant logs for per-record details."
     },
     "corrupt_schedule_records": {
       "title": "Abode Security: corrupt schedule records detected",
