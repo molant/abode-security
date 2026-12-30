@@ -1,5 +1,5 @@
 ---
-status: pending
+status: done
 ---
 
 # Phase 5: Services and events
@@ -51,7 +51,7 @@ docs/notifications.md            # update (ALREADY EXISTS): config_entry_id in t
 ### Baseline Test Verification (before starting implementation)
 
 - [x] `./scripts/check.sh` passes. Read the whole output.
-- [ ] `uv run pytest -m integration` with the mock server running. Note the baseline.
+- [x] `uv run pytest -m integration` with the mock server running. Note the baseline.
 - [x] `cd frontend && npm test` passes.
 
 ### Sub-Phase A: Service routing
@@ -106,13 +106,15 @@ Implements README **Requirements → Logging**.
 
 ### Build Verification (required before marking phase complete)
 
-- [ ] `./scripts/check.sh`: zero errors. Read the whole output.
-- [ ] `uv run pytest -m integration`: no new failures compared with the baseline.
-- [ ] `cd frontend && npm test` passes.
-- [ ] The parametrized "two entries, field omitted" test passes for every account-scoped service. (A grep for `async_entries(DOMAIN)` is no check here: `_debug_logging_enabled` and the entity-routed handlers legitimately loop over all entries.)
-- [ ] Mark `status: done` only after all of the above pass.
+- [x] `./scripts/check.sh`: zero errors. Read the whole output.
+- [x] `uv run pytest -m integration`: no new failures compared with the baseline.
+- [x] `cd frontend && npm test` passes.
+- [x] The parametrized "two entries, field omitted" test passes for every account-scoped service. (A grep for `async_entries(DOMAIN)` is no check here: `_debug_logging_enabled` and the entity-routed handlers legitimately loop over all entries.)
+- [x] Mark `status: done` only after all of the above pass.
 
 ### Manual Verification with MCP Tools
+
+Skipped: no Docker in this environment. Tracked in `features/pending.md`.
 
 - [ ] Dev instance → Developer tools → Actions. `abode_security.enable_test_mode` shows an optional account picker, and calling it without one still works with the single mock account.
 

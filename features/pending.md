@@ -151,6 +151,12 @@ The frontend panel (`frontend/src/abode-panel.ts`) currently implements Actions 
       and that the Test button still arms the panic switch and fires the
       event with `targets`.
 
+- [ ] Run the multi-account Phase 5 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the step is in
+      `multi-account/phase-5-services-and-events.md` under "Manual
+      Verification with MCP Tools". It is the only check that the optional
+      account picker renders from `services.yaml`.
+
 ## Documentation
 
 - [ ] Add API documentation for frontend components
