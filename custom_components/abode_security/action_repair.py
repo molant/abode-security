@@ -14,6 +14,8 @@ from homeassistant.helpers import issue_registry as ir
 from .const import (
     DOMAIN,
     REPAIR_ISSUE_ACTION_ALARM_FAILED,
+    REPAIR_ISSUE_MIGRATION_ALARM_UNRESOLVED,
+    REPAIR_ISSUE_MIGRATION_RECORDS_DROPPED,
     REPAIR_ISSUE_UNTRIGGERABLE_ALARM,
 )
 
@@ -81,6 +83,42 @@ def async_raise_untriggerable_alarm_issue(
         severity=ir.IssueSeverity.ERROR,
         translation_key=REPAIR_ISSUE_UNTRIGGERABLE_ALARM,
         translation_placeholders={"actions": summary},
+    )
+
+
+def async_raise_migration_unresolved_issue(
+    hass: HomeAssistant, action_names: list[str]
+) -> None:
+    """Name the imported actions that lost an alarm they used to raise.
+
+    One-shot: the import never runs again, so nothing would ever re-check
+    it; the text tells the user to ignore it once done.
+    """
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        REPAIR_ISSUE_MIGRATION_ALARM_UNRESOLVED,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=REPAIR_ISSUE_MIGRATION_ALARM_UNRESOLVED,
+        translation_placeholders={"actions": ", ".join(action_names)},
+    )
+
+
+def async_raise_migration_dropped_issue(hass: HomeAssistant, count: str) -> None:
+    """Report v1 records the import could not read.
+
+    Kept apart from `corrupt_action_records`, which the next clean v2 load
+    clears. ``count`` is a number, or "all" when the file was unreadable.
+    """
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        REPAIR_ISSUE_MIGRATION_RECORDS_DROPPED,
+        is_fixable=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key=REPAIR_ISSUE_MIGRATION_RECORDS_DROPPED,
+        translation_placeholders={"count": count},
     )
 
 

@@ -72,6 +72,14 @@
     "action_untriggerable_alarm": {
       "title": "Abode Security: an action targets an alarm that cannot be triggered",
       "description": "These actions point at an alarm that cannot be raised, so they will fail every time they fire: {actions}. Each target is listed as account id:alarm type. Either that Abode account is no longer configured, or it has no enabled manual alarm switch of that type, because the switch entity was disabled or removed. Re-enable the switch under Settings \u2192 Entities, or edit each action in the Actions panel and pick an alarm that exists."
+    },
+    "action_migration_alarm_unresolved": {
+      "title": "Abode Security: some actions lost an alarm during the upgrade",
+      "description": "These actions were imported from the previous version, but at least one alarm they raised is not an Abode Panic, Silent Panic or Medical alarm switch that is still registered, so it was left out: {actions}. An action left with no alarm now only fires its event. Open each one in the Actions panel and pick its alarm again. The previous version's storage file was not changed. The import runs only once, so this issue does not go away by itself: ignore it once you have fixed the actions."
+    },
+    "action_migration_records_dropped": {
+      "title": "Abode Security: some actions could not be imported",
+      "description": "Actions not imported from the previous version: {count}. Their records in `.storage/abode_security_actions` could not be read, so they were skipped; see the Home Assistant logs for each one. The file itself was not changed. \"all\" means the file as a whole could not be read and nothing was imported. The import runs only once: recreate the missing actions in the Actions panel, then ignore this issue."
     }
   },
   "services": {
