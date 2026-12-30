@@ -174,12 +174,30 @@ export async function testAction(hass: HomeAssistant, id: string): Promise<void>
  */
 export interface AbodeIntegrationConfig {
   debounce_seconds: number;
+  snapshot_retention_days: number;
   debug_logging: boolean;
 }
+
+export type IntegrationConfigPatch = Partial<
+  Pick<AbodeIntegrationConfig, 'debounce_seconds' | 'snapshot_retention_days'>
+>;
 
 export async function fetchIntegrationConfig(hass: HomeAssistant): Promise<AbodeIntegrationConfig> {
   return hass.callWS<AbodeIntegrationConfig>({
     type: 'abode_security/config/get',
+  });
+}
+
+/**
+ * Change shared settings. The reply carries no `debug_logging`.
+ */
+export async function setIntegrationConfig(
+  hass: HomeAssistant,
+  patch: IntegrationConfigPatch,
+): Promise<Omit<AbodeIntegrationConfig, 'debug_logging'>> {
+  return hass.callWS<Omit<AbodeIntegrationConfig, 'debug_logging'>>({
+    type: 'abode_security/config/set',
+    ...patch,
   });
 }
 

@@ -1,6 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import type { HomeAssistant } from './types';
+import type { Account, HomeAssistant } from './types';
+import { fetchAccounts, wsErrorMessage } from './api';
 import './modes-tab';
 import './actions-tab';
 import './cameras-tab';
@@ -29,6 +30,10 @@ export class AbodeConfigurationPanel extends LitElement {
   @state() private _initialCameraSelection: string | null =
     AbodeConfigurationPanel._initialCameraFromUrl();
 
+  // Loaded accounts only, in `accounts/list` order; null until fetched.
+  @state() private _accounts: Account[] | null = null;
+  @state() private _accountsError: string | null = null;
+
   private static _initialTabFromUrl(): 'modes' | 'actions' | 'cameras' {
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'cameras' || tab === 'actions' ? tab : 'modes';
@@ -47,6 +52,18 @@ export class AbodeConfigurationPanel extends LitElement {
     super.connectedCallback();
     this._activeTab = AbodeConfigurationPanel._initialTabFromUrl();
     this._initialCameraSelection = AbodeConfigurationPanel._initialCameraFromUrl();
+    void this._loadAccounts();
+  }
+
+  private async _loadAccounts() {
+    this._accountsError = null;
+    try {
+      const accounts = await fetchAccounts(this.hass);
+      this._accounts = accounts.filter((a) => a.loaded);
+    } catch (err) {
+      this._accountsError = wsErrorMessage(err, 'Failed to load Abode accounts');
+      this._accounts = [];
+    }
   }
 
   static styles = css`
@@ -120,6 +137,14 @@ export class AbodeConfigurationPanel extends LitElement {
     .tab-content {
       min-height: 400px;
     }
+
+    .error {
+      padding: 16px;
+      margin-bottom: 16px;
+      background-color: var(--error-color, #f44336);
+      color: white;
+      border-radius: 4px;
+    }
   `;
 
   private _switchTab(tab: 'modes' | 'actions' | 'cameras') {
@@ -184,6 +209,10 @@ export class AbodeConfigurationPanel extends LitElement {
           </button>
         </div>
 
+        ${this._accountsError
+          ? html`<div class="error" role="alert">${this._accountsError}</div>`
+          : ''}
+
         <div
           class="tab-content"
           role="tabpanel"
@@ -191,9 +220,15 @@ export class AbodeConfigurationPanel extends LitElement {
           aria-labelledby=${activeLabelId}
         >
           ${this._activeTab === 'modes'
-            ? html`<abode-modes-tab .hass=${this.hass}></abode-modes-tab>`
+            ? html`<abode-modes-tab
+                .hass=${this.hass}
+                .accounts=${this._accounts}
+              ></abode-modes-tab>`
             : this._activeTab === 'actions'
-              ? html`<abode-actions-tab .hass=${this.hass}></abode-actions-tab>`
+              ? html`<abode-actions-tab
+                  .hass=${this.hass}
+                  .accounts=${this._accounts}
+                ></abode-actions-tab>`
               : html`<abode-cameras-tab
                   .hass=${this.hass}
                   .selectedCameraEntityId=${this._initialCameraSelection}

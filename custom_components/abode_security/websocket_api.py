@@ -827,6 +827,7 @@ async def websocket_entities_sensors(
 
         area_name: str | None = None
         translation_key: str | None = None
+        source = "other"
         entry = entity_reg.async_get(state.entity_id)
         if entry is not None:
             # Respect entity-registry visibility: skip anything the user
@@ -840,6 +841,13 @@ async def websocket_entities_sensors(
             # firing.
             if entry.hidden_by is not None:
                 continue
+            source = entry.platform
+            if entry.platform == DOMAIN and entry.config_entry_id is not None:
+                config_entry = hass.config_entries.async_get_entry(
+                    entry.config_entry_id
+                )
+                if config_entry is not None:
+                    source = config_entry.title
             translation_key = entry.translation_key
             area_id = entry.area_id
             if area_id is None and entry.device_id is not None:
@@ -864,6 +872,7 @@ async def websocket_entities_sensors(
             "name": friendly_name,
             "state": state.state,
             "area": area_name,
+            "source": source,
         }
 
         if category not in sensors_by_class:

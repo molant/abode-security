@@ -65,19 +65,19 @@ custom_components/abode_security/www/abode-security-panel.js  # update (ALREADY 
 
 ### Baseline Test Verification (before starting implementation)
 
-- [ ] `./scripts/check.sh` passes. Read the whole output.
-- [ ] `uv run pytest -m integration` with the mock server running. Note the baseline.
-- [ ] `cd frontend && npm test`, then lint, format check, typecheck and build as `.github/workflows/tests.yaml` runs them. Note the baseline.
+- [x] `./scripts/check.sh` passes. Read the whole output.
+- [x] `uv run pytest -m integration` with the mock server running. Note the baseline (133 passed).
+- [x] `cd frontend && npm test`, then lint, format check, typecheck and build as `.github/workflows/tests.yaml` runs them. Note the baseline.
 
 ### Sub-Phase A: Data layer
 
-- [ ] `websocket_entities_sensors`: each item gains `source: str`, the title of the config entry when the registry entry's `platform == DOMAIN` (via `config_entry_id`), else the registry `platform`, else `"other"` for sensors with no registry entry. `types.ts`: `SensorEntity.source?: string`.
+- [x] `websocket_entities_sensors`: each item gains `source: str`, the title of the config entry when the registry entry's `platform == DOMAIN` (via `config_entry_id`), else the registry `platform`, else `"other"` for sensors with no registry entry. `types.ts`: `SensorEntity.source?: string`.
 - [ ] `api.ts`: `fetchModes(hass, entryId)`, `setMode(hass, entryId, modeId)`, and every schedule function take `entryId` and send it as `entry_id`. `AbodeIntegrationConfig` gains `snapshot_retention_days: number`. Add `setIntegrationConfig(hass, patch: Partial<Pick<AbodeIntegrationConfig, 'debounce_seconds' | 'snapshot_retention_days'>>): Promise<AbodeIntegrationConfig>` for `config/set`. Change the existing signatures in place (no optional `entryId`), so the compiler finds every call site.
-- [ ] `abode-panel.ts` fetches `fetchAccounts` once on connect and passes the `loaded` accounts (`Account[]`) to the tabs as an `accounts` property. Not-loaded accounts are left out of every tab.
+- [x] `abode-panel.ts` fetches `fetchAccounts` once on connect and passes the `loaded` accounts (`Account[]`) to the tabs as an `accounts` property. Not-loaded accounts are left out of every tab.
 
 #### Tests
-- [ ] `test_websocket_api.py`: `entities/sensors` returns `source` = the entry title for an `abode_security` binary sensor and `"zha"` for one registered with platform `zha`.
-- [ ] `abode-panel.test.ts`: `accounts/list` is called once on connect, and a `loaded: false` account is not passed to the tabs.
+- [x] `test_websocket_api.py`: `entities/sensors` returns `source` = the entry title for an `abode_security` binary sensor and `"zha"` for one registered with platform `zha`.
+- [x] `abode-panel.test.ts`: `accounts/list` is called once on connect, and a `loaded: false` account is not passed to the tabs.
 
 ### Sub-Phase B: Modes tab grouped by account
 
