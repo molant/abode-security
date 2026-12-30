@@ -7,25 +7,31 @@ from http import HTTPStatus
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from aiohttp import CookieJar
 from homeassistant.components.alarm_control_panel import DOMAIN as ALARM_DOMAIN
 from homeassistant.components.alarm_control_panel import (
     SCAN_INTERVAL as ALARM_SCAN_INTERVAL,
 )
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+from yarl import URL
 
-from custom_components.abode_security import _async_register_frontend
+from custom_components.abode_security import (
+    _async_register_frontend,
+    async_migrate_entry,
+)
 from custom_components.abode_security.abode.exceptions import (
     AuthenticationException as AbodeAuthenticationException,
 )
 from custom_components.abode_security.abode.exceptions import (
     Exception as AbodeException,
 )
+from custom_components.abode_security.abode.helpers import urls
 from custom_components.abode_security.action_manager import STORAGE_KEY_V2
 from custom_components.abode_security.const import (
     CONF_ENABLE_EVENTS,
@@ -39,6 +45,7 @@ from custom_components.abode_security.const import (
     REPAIR_ISSUE_CORRUPT_SCHEDULES,
     STORAGE_KEY_SCHEDULES,
 )
+from custom_components.abode_security.cookie_store import CookieStore
 from custom_components.abode_security.scheduling.manager import ScheduleManager
 from custom_components.abode_security.services import SERVICE_SETTINGS
 from custom_components.abode_security.shared_runtime import DATA_SHARED
@@ -61,9 +68,11 @@ async def test_change_settings(hass: HomeAssistant, mock_abode) -> None:
 
 
 async def test_add_unique_id(hass: HomeAssistant, mock_abode) -> None:
-    """Test unique_id is set to Abode username."""
+    """Test unique_id is set to the normalised Abode username."""
     del mock_abode  # Fixture dependency, not used directly
-    mock_entry = await setup_platform(hass, ALARM_DOMAIN)
+    mock_entry = await setup_platform(
+        hass, ALARM_DOMAIN, data={CONF_USERNAME: "Test@Example.com"}
+    )
     # Set unique_id to None to match previous config entries
     hass.config_entries.async_update_entry(entry=mock_entry, unique_id=None)
     await hass.async_block_till_done()
@@ -73,7 +82,99 @@ async def test_add_unique_id(hass: HomeAssistant, mock_abode) -> None:
     await hass.config_entries.async_reload(mock_entry.entry_id)
     await hass.async_block_till_done()
 
-    assert mock_entry.unique_id == mock_entry.data[CONF_USERNAME]
+    assert mock_entry.unique_id == "test@example.com"
+    assert mock_entry.data[CONF_USERNAME] == "Test@Example.com"
+
+
+def _v1_1_entry(unique_id: str | None, username: str) -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=unique_id,
+        data={CONF_USERNAME: username, CONF_PASSWORD: "password", CONF_POLLING: False},
+        version=1,
+        minor_version=1,
+    )
+
+
+async def test_migrate_entry_normalises_the_unique_id(hass: HomeAssistant) -> None:
+    entry = _v1_1_entry("Test@Example.com", "Test@Example.com")
+    entry.add_to_hass(hass)
+
+    assert await async_migrate_entry(hass, entry)
+
+    assert entry.unique_id == "test@example.com"
+    assert entry.minor_version == 2
+    assert entry.data[CONF_USERNAME] == "Test@Example.com"
+
+
+async def test_migrate_entry_keeps_a_clashing_unique_id(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A duplicate account added before normalisation keeps its id and loads."""
+    MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="test@example.com",
+        data={CONF_USERNAME: "test@example.com", CONF_PASSWORD: "password"},
+        minor_version=2,
+    ).add_to_hass(hass)
+    entry = _v1_1_entry("Test@Example.com", "Test@Example.com")
+    entry.add_to_hass(hass)
+
+    with caplog.at_level(logging.WARNING, logger="custom_components.abode_security"):
+        assert await async_migrate_entry(hass, entry)
+
+    assert entry.unique_id == "Test@Example.com"
+    assert entry.minor_version == 2
+    assert "test@example.com" in caplog.text
+
+
+async def test_backfill_leaves_a_clashing_missing_unique_id(
+    hass: HomeAssistant, mock_abode
+) -> None:
+    """Setup's backfill must not undo the migration's clash guard."""
+    del mock_abode  # Fixture dependency, not used directly
+    MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="test@example.com",
+        data={CONF_USERNAME: "test@example.com", CONF_PASSWORD: "password"},
+        minor_version=2,
+        disabled_by=ConfigEntryDisabler.USER,
+    ).add_to_hass(hass)
+    entry = _v1_1_entry(None, "Test@Example.com")
+    entry.add_to_hass(hass)
+
+    await _setup_entry_again(hass, entry.entry_id)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.unique_id is None
+    assert entry.minor_version == 2
+
+
+async def test_migrated_entry_still_finds_its_cookies(
+    hass: HomeAssistant, mock_abode
+) -> None:
+    """The cookie file is keyed on the stored username, not the unique_id."""
+    username = " Test@Example.com"
+    entry = _v1_1_entry(username, username)
+    entry.add_to_hass(hass)
+    jar = CookieJar()
+    jar.update_cookies({"uuid": "device"}, URL(urls.BASE))
+    await CookieStore(hass, username).async_save(jar)
+
+    with patch(
+        "custom_components.abode_security.abode.client.Client",
+        return_value=mock_abode,
+    ) as client_cls:
+        await _setup_entry_again(hass, entry.entry_id)
+
+    assert entry.unique_id == "test@example.com"
+    assert entry.minor_version == 2
+    store = client_cls.call_args.kwargs["cookie_store"]
+    restored = await store.async_load()
+    assert restored.filter_cookies(URL(urls.BASE))["uuid"].value == "device"
+
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    assert await CookieStore(hass, username)._store.async_load() is None
 
 
 async def test_unload_entry(hass: HomeAssistant, mock_abode) -> None:
