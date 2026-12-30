@@ -15,7 +15,7 @@ Design and data flow: [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md).
 
 - HA: http://localhost:8123 (admin/admin)
 - Mock API docs: http://localhost:8000/docs
-- Mock creds: test@example.com / testpassword
+- Mock creds: test@example.com / testpassword, and a second account test2@example.com / testpassword2
 
 Quality gates (`ruff`, `mypy`, `pyright`, `pytest`) are enforced by `.githooks/pre-commit`. Don't bypass with `--no-verify`; fix the underlying issue. `check.sh` runs the same set locally. All tools run through `uv run` against `pyproject.toml [project.optional-dependencies].dev`.
 

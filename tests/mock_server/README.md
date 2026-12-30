@@ -25,10 +25,28 @@ FastAPI auto-generates docs at:
 - **Swagger UI**: http://localhost:8000/docs
 - **ReDoc**: http://localhost:8000/redoc
 
-## Test Credentials
+## Test Accounts
 
-- **Username**: `test@example.com`
-- **Password**: `testpassword`
+| Username | Password | Panel MAC (login response) | Fixtures (`tests/fixtures/`) |
+|---|---|---|---|
+| `test@example.com` | `testpassword` | `00:11:22:33:44:55` | `login`, `panel`, `devices`, `oauth_claims` |
+| `test2@example.com` | `testpassword2` | `66:77:88:99:AA:BB` | `login_account2`, `panel_account2`, `devices_account2`, `oauth_claims_account2` |
+
+Each account has its own panel mode, devices, timeline and CMS settings.
+Account 2's devices keep account 1's ids (`SR:PIR`, `ZB:db5b1a`, ...) with
+their own uuids, the cross-account id collision real Abode accounts produce.
+Both accounts share `automation.json`. Only account 2's `GET /api/v1/panel`
+also carries its MAC; `panel.json` has none.
+
+The mock picks the account per request:
+
+- Abode API endpoints read the `ABODE-API-KEY` header, which carries the
+  login response's `token`. An unknown key returns 401
+  `{"detail": "Invalid session"}`; a missing header means account 1.
+- `/api/auth2/claims` and Socket.IO connections read the `SESSION` cookie
+  set at login. A missing or unknown cookie means account 1.
+- `/api/test/state` and `/api/test/emit` take `?username=`, default
+  `test@example.com`.
 
 ## Key Endpoints
 
@@ -55,9 +73,9 @@ FastAPI auto-generates docs at:
 - `POST /integrations/v1/cms/settings` - Update monitoring settings
 
 ### Test Utilities
-- `POST /api/test/reset` - Reset all state to defaults
-- `GET /api/test/state` - View current server state (debugging)
-- `POST /api/test/emit` - Broadcast an arbitrary Socket.IO frame to all clients
+- `POST /api/test/reset` - Reset both accounts to defaults
+- `GET /api/test/state` - View one account's state: panel mode, counts, test mode
+- `POST /api/test/emit` - Send an arbitrary Socket.IO frame to one account's clients
 - `POST /api/test/disconnect_all` - Force-disconnect every Socket.IO client (used by reconnect tests)
 
 #### `POST /api/test/emit`
@@ -79,9 +97,9 @@ without a body.
 
 ## State Management
 
-The server maintains in-memory state for:
+The server maintains in-memory state per account for:
 - Panel mode (standby/home/away)
-- Devices (loaded from `tests/fixtures/devices.json`)
+- Devices (loaded from the account's devices fixture)
 - Timeline events
 - CMS settings
 
