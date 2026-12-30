@@ -1,5 +1,5 @@
 ---
-status: pending
+status: in-progress
 issue: 325
 feature: multi-account
 title: Multiple Abode accounts

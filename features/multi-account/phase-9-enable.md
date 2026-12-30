@@ -1,5 +1,5 @@
 ---
-status: pending
+status: in-progress
 ---
 
 # Phase 9: Enable
@@ -52,24 +52,24 @@ features/pending.md              # update (ALREADY EXISTS): legacy file cleanup 
 
 ### Baseline Test Verification (before starting implementation)
 
-- [ ] `./scripts/check.sh` passes. Read the whole output.
-- [ ] `uv run pytest -m integration` with the mock server running. Phase 7's tests pass.
-- [ ] `cd frontend && npm test` passes.
+- [x] `./scripts/check.sh` passes. Read the whole output.
+- [x] `uv run pytest -m integration` with the mock server running. Phase 7's tests pass.
+- [x] `cd frontend && npm test` passes.
 
 ### Sub-Phase A: Allow several accounts
 
-- [ ] Remove `"single_config_entry": true` from `manifest.json`.
-- [ ] `helpers.py`: `normalize_username(u: str) -> str` returns `u.strip().lower()`. Both `config_flow.py` and `__init__.py` import it from there; `__init__.py` must not import `config_flow.py`, which HA loads lazily. `_async_create_entry` passes `normalize_username(self._username)` to `async_set_unique_id`, which covers the user, MFA and reauth paths. Store the username in `entry.data` as typed: Abode may care about case at login, so only the unique_id is normalised.
-- [ ] Reauth: replace `_abort_if_unique_id_mismatch(reason="reauth_wrong_account")` with an explicit check that aborts with that reason when `normalize_username(reauth_entry.unique_id or "")` differs from the flow's normalised id. HA's check compares exact strings, and an entry that kept a mixed-case id after a migration clash would otherwise never reauth. The add path keeps `_abort_if_unique_id_configured` (exact match). The clash case, two entries for the same account differing only in case, predates this phase, and adding a third spelling of it is accepted.
-- [ ] `async_setup_entry`'s `unique_id is None` backfill uses `normalize_username(entry.data[CONF_USERNAME])`.
-- [ ] `MINOR_VERSION = 2`, plus `async_migrate_entry` in `__init__.py`: for `version == 1 and minor_version < 2`, set `unique_id` to the normalised username and bump `minor_version`. If another entry already holds the normalised id (a duplicate account added before normalisation), leave this entry's unique_id as it is, log a warning, and still bump. Never fail setup over it.
-- [ ] Delete any comment still saying a structure is safe "because single_config_entry" (`grep -rn single_config_entry custom_components docs tests`). The only hits left may be in archived `features/` specs.
+- [x] Remove `"single_config_entry": true` from `manifest.json`.
+- [x] `helpers.py`: `normalize_username(u: str) -> str` returns `u.strip().lower()`. Both `config_flow.py` and `__init__.py` import it from there; `__init__.py` must not import `config_flow.py`, which HA loads lazily. `_async_create_entry` passes `normalize_username(self._username)` to `async_set_unique_id`, which covers the user, MFA and reauth paths. Store the username in `entry.data` as typed: Abode may care about case at login, so only the unique_id is normalised.
+- [x] Reauth: replace `_abort_if_unique_id_mismatch(reason="reauth_wrong_account")` with an explicit check that aborts with that reason when `normalize_username(reauth_entry.unique_id or <stored username>)` differs from the flow's normalised id. HA's check compares exact strings, and an entry that kept a mixed-case id, or no id, after a migration clash would otherwise never reauth. The add path keeps `_abort_if_unique_id_configured` (exact match), and the user step also runs it before logging in. The clash case, two entries for the same account differing only in case, predates this phase, and adding a third spelling of it is accepted.
+- [x] `async_setup_entry`'s `unique_id is None` backfill uses `normalize_username(entry.data[CONF_USERNAME])`.
+- [x] `MINOR_VERSION = 2`, plus `async_migrate_entry` in `__init__.py`: for `version == 1 and minor_version < 2`, set `unique_id` to the normalised username and bump `minor_version`. If another entry already holds the normalised id (a duplicate account added before normalisation), leave this entry's unique_id as it is, log a warning, and still bump. Never fail setup over it.
+- [x] Delete any comment still saying a structure is safe "because single_config_entry" (`grep -rn single_config_entry custom_components docs tests`). The only hits left may be in archived `features/` specs.
 
 #### Tests
-- [ ] `test_config_flow.py`: replace `test_one_config_allowed`. Adding `test2@example.com` after `test@example.com` creates a second entry (with the manifest flag still present it aborts with `single_instance_allowed`). Adding ` Test@Example.com` after `test@example.com` aborts with `already_configured`.
-- [ ] Reauth: a `MockConfigEntry(unique_id="Test@Example.com", data={CONF_USERNAME: "Test@Example.com", ...}, minor_version=2)`, so `async_migrate_entry` doesn't run and the unique_id stays mixed-case. Reauth with `test@example.com` succeeds. It fails with `reauth_wrong_account` if the reauth mismatch check doesn't normalise both sides, which is what this test catches.
-- [ ] `async_migrate_entry`: a v1.1 entry with unique_id `Test@Example.com` becomes `test@example.com`, minor version 2. With a clashing entry present, it keeps its id and logs a warning.
-- [ ] `test_init.py`: an entry with `unique_id=None` and username `Test@Example.com` gets `test@example.com` after setup.
+- [x] `test_config_flow.py`: replace `test_one_config_allowed`. Adding `test2@example.com` after `test@example.com` creates a second entry (with the manifest flag still present it aborts with `single_instance_allowed`). Adding ` Test@Example.com` after `test@example.com` aborts with `already_configured`.
+- [x] Reauth: a `MockConfigEntry(unique_id="Test@Example.com", data={CONF_USERNAME: "Test@Example.com", ...}, minor_version=2)`, so `async_migrate_entry` doesn't run and the unique_id stays mixed-case. Reauth with `test@example.com` succeeds. It fails with `reauth_wrong_account` if the reauth mismatch check doesn't normalise both sides, which is what this test catches.
+- [x] `async_migrate_entry`: a v1.1 entry with unique_id `Test@Example.com` becomes `test@example.com`, minor version 2. With a clashing entry present, it keeps its id and logs a warning.
+- [x] `test_init.py`: an entry with `unique_id=None` and username `Test@Example.com` gets `test@example.com` after setup.
 
 ### Sub-Phase B: Docs
 

@@ -32,7 +32,7 @@ from .const import (
     LOGGER,
     STORAGE_VERSION_SCHEDULES,
 )
-from .helpers import setup_options
+from .helpers import normalize_username, setup_options
 from .registry_migration import async_migrate_registry
 from .services import setup_services
 from .shared_runtime import (
@@ -167,6 +167,33 @@ async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
     return True
 
 
+def _unclaimed_unique_id(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
+    """Return the normalised username, or None if another entry holds it."""
+    unique_id = normalize_username(entry.data[CONF_USERNAME])
+    if any(
+        other.unique_id == unique_id
+        for other in hass.config_entries.async_entries(DOMAIN)
+        if other.entry_id != entry.entry_id
+    ):
+        LOGGER.warning(
+            "Another Abode entry already uses %s; leaving the unique id of %s as "
+            "it is. Remove one of the two entries for this account",
+            unique_id,
+            entry.title,
+        )
+        return None
+    return unique_id
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Normalise the unique_id; entry.data, which keys the cookie file, keeps it."""
+    if entry.version == 1 and entry.minor_version < 2:
+        if (unique_id := _unclaimed_unique_id(hass, entry)) is not None:
+            hass.config_entries.async_update_entry(entry, unique_id=unique_id)
+        hass.config_entries.async_update_entry(entry, minor_version=2)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Abode integration from a config entry."""
     LOGGER.info(
@@ -191,11 +218,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     options = setup_options(entry.options, entry.data)
     polling = entry.data[CONF_POLLING] or not options.enable_events
 
-    # For previous config entries where unique_id is None
-    if entry.unique_id is None:
-        hass.config_entries.async_update_entry(
-            entry, unique_id=entry.data[CONF_USERNAME]
-        )
+    # async_migrate_entry fills a free id in; what still reaches this clashed,
+    # and the warning repeats each start until one of the entries is removed.
+    if (
+        entry.unique_id is None
+        and (unique_id := _unclaimed_unique_id(hass, entry)) is not None
+    ):
+        hass.config_entries.async_update_entry(entry, unique_id=unique_id)
 
     abode_client = None
     try:
