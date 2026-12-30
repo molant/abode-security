@@ -7,7 +7,7 @@ import pathlib
 
 
 from ..exceptions import Exception
-from .._itertools import single
+from .._itertools import always_iterable, one
 from ..helpers import errors as ERROR
 from ..helpers import timeline as TIMELINE
 from ..helpers import urls
@@ -76,9 +76,9 @@ class Camera(base.Device):
         if not timeline_json:
             return False
 
-        # If timeline_json contains a list of objects (likely), use
-        # the first as it should be the "newest".
-        timeline = single(timeline_json)
+        # The HTTP timeline endpoint returns a list holding one event; a
+        # SocketIO capture event arrives as the bare event dict.
+        timeline = one(always_iterable(timeline_json, base_type=(str, bytes, dict)))
 
         # Verify that the event code is of the "CAPTURE IMAGE" event
         event_code = timeline.get('event_code')
