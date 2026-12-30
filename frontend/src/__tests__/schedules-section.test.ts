@@ -65,6 +65,7 @@ describe('SchedulesSection', () => {
     it('fetches and renders schedules on mount', async () => {
       const el = await fixture<SchedulesSection>(
         html`<abode-schedules-section
+          .entryId=${'entry-1'}
           .hass=${createAdminHass({ schedules: [createMockSchedule()] })}
         ></abode-schedules-section>`,
       );
@@ -78,6 +79,7 @@ describe('SchedulesSection', () => {
     it('shows empty state when no schedules', async () => {
       const el = await fixture<SchedulesSection>(
         html`<abode-schedules-section
+          .entryId=${'entry-1'}
           .hass=${createAdminHass({ schedules: [] })}
         ></abode-schedules-section>`,
       );
@@ -99,7 +101,10 @@ describe('SchedulesSection', () => {
       } as HomeAssistant;
 
       const el = await fixture<SchedulesSection>(
-        html`<abode-schedules-section .hass=${hass}></abode-schedules-section>`,
+        html`<abode-schedules-section
+          .entryId=${'entry-1'}
+          .hass=${hass}
+        ></abode-schedules-section>`,
       );
       // Before fetch resolves, loading indicator should appear
       expect(el.shadowRoot!.textContent).to.include('Loading');
@@ -109,6 +114,7 @@ describe('SchedulesSection', () => {
     it('shows error banner when fetch fails', async () => {
       const el = await fixture<SchedulesSection>(
         html`<abode-schedules-section
+          .entryId=${'entry-1'}
           .hass=${createAdminHass({ callWSError: 'network_error' })}
         ></abode-schedules-section>`,
       );
@@ -123,7 +129,10 @@ describe('SchedulesSection', () => {
   describe('admin vs non-admin', () => {
     it('shows Add button for admin', async () => {
       const el = await fixture<SchedulesSection>(
-        html`<abode-schedules-section .hass=${createAdminHass()}></abode-schedules-section>`,
+        html`<abode-schedules-section
+          .entryId=${'entry-1'}
+          .hass=${createAdminHass()}
+        ></abode-schedules-section>`,
       );
       await aTimeout(10);
       await elementUpdated(el);
@@ -133,7 +142,10 @@ describe('SchedulesSection', () => {
 
     it('hides Add button for non-admin', async () => {
       const el = await fixture<SchedulesSection>(
-        html`<abode-schedules-section .hass=${createNonAdminHass()}></abode-schedules-section>`,
+        html`<abode-schedules-section
+          .entryId=${'entry-1'}
+          .hass=${createNonAdminHass()}
+        ></abode-schedules-section>`,
       );
       await aTimeout(10);
       await elementUpdated(el);
@@ -145,6 +157,7 @@ describe('SchedulesSection', () => {
       const schedule = createMockSchedule();
       const el = await fixture<SchedulesSection>(
         html`<abode-schedules-section
+          .entryId=${'entry-1'}
           .hass=${createNonAdminHass([schedule])}
         ></abode-schedules-section>`,
       );
@@ -162,6 +175,7 @@ describe('SchedulesSection', () => {
       const schedule = createMockSchedule();
       const el = await fixture<SchedulesSection>(
         html`<abode-schedules-section
+          .entryId=${'entry-1'}
           .hass=${createAdminHass({ schedules: [schedule] })}
         ></abode-schedules-section>`,
       );
@@ -179,7 +193,10 @@ describe('SchedulesSection', () => {
   describe('adding a schedule', () => {
     it('clicking Add schedule shows new row in edit mode', async () => {
       const el = await fixture<SchedulesSection>(
-        html`<abode-schedules-section .hass=${createAdminHass()}></abode-schedules-section>`,
+        html`<abode-schedules-section
+          .entryId=${'entry-1'}
+          .hass=${createAdminHass()}
+        ></abode-schedules-section>`,
       );
       await aTimeout(10);
       await elementUpdated(el);
@@ -192,6 +209,60 @@ describe('SchedulesSection', () => {
       const rows = el.shadowRoot!.querySelectorAll('abode-schedule-row');
       expect(rows).to.have.lengthOf(1);
       expect(el.shadowRoot!.querySelector('.add-button')).to.not.exist;
+    });
+
+    it('sends its entryId as entry_id on every schedules call', async () => {
+      const calls: { type: string; [key: string]: unknown }[] = [];
+      const hass: HomeAssistant = {
+        callWS: async (params: { type: string; [key: string]: unknown }) => {
+          calls.push(params);
+          if (params.type === 'abode_security/schedules/list') {
+            return { schedules: [createMockSchedule()] };
+          }
+          if (params.type === 'abode_security/schedules/delete') return { success: true };
+          return createMockSchedule({ id: (params.schedule_id as string) ?? 'new-id' });
+        },
+        states: {},
+        user: { is_admin: true },
+      } as HomeAssistant;
+
+      const el = await fixture<SchedulesSection>(
+        html`<abode-schedules-section
+          .hass=${hass}
+          .entryId=${'entry-2'}
+        ></abode-schedules-section>`,
+      );
+      await aTimeout(10);
+      await elementUpdated(el);
+
+      const data = {
+        name: 'New',
+        weekdays: ['mon'],
+        arm_time: '22:00',
+        disarm_time: '06:00',
+        enabled: true,
+      };
+      const section = el.shadowRoot!.querySelector('section')!;
+      for (const id of ['', 'sched-1']) {
+        section.dispatchEvent(
+          new CustomEvent('save', { detail: { id, data }, bubbles: true, composed: true }),
+        );
+        await aTimeout(10);
+      }
+      section.dispatchEvent(
+        new CustomEvent('delete', { detail: { id: 'sched-1' }, bubbles: true, composed: true }),
+      );
+      await elementUpdated(el);
+      // @ts-expect-error - private method for testing
+      await el._confirmDelete();
+
+      expect(calls.map((c) => c.type)).to.deep.equal([
+        'abode_security/schedules/list',
+        'abode_security/schedules/create',
+        'abode_security/schedules/update',
+        'abode_security/schedules/delete',
+      ]);
+      expect(calls.every((c) => c.entry_id === 'entry-2')).to.be.true;
     });
 
     it('new-row save calls createSchedule and appends to list', async () => {
@@ -211,7 +282,10 @@ describe('SchedulesSection', () => {
       } as HomeAssistant;
 
       const el = await fixture<SchedulesSection>(
-        html`<abode-schedules-section .hass=${hass}></abode-schedules-section>`,
+        html`<abode-schedules-section
+          .entryId=${'entry-1'}
+          .hass=${hass}
+        ></abode-schedules-section>`,
       );
       await aTimeout(10);
       await elementUpdated(el);
@@ -253,7 +327,10 @@ describe('SchedulesSection', () => {
       } as HomeAssistant;
 
       const el = await fixture<SchedulesSection>(
-        html`<abode-schedules-section .hass=${hass}></abode-schedules-section>`,
+        html`<abode-schedules-section
+          .entryId=${'entry-1'}
+          .hass=${hass}
+        ></abode-schedules-section>`,
       );
       await aTimeout(10);
       await elementUpdated(el);
@@ -294,7 +371,10 @@ describe('SchedulesSection', () => {
       } as HomeAssistant;
 
       const el = await fixture<SchedulesSection>(
-        html`<abode-schedules-section .hass=${hass}></abode-schedules-section>`,
+        html`<abode-schedules-section
+          .entryId=${'entry-1'}
+          .hass=${hass}
+        ></abode-schedules-section>`,
       );
       await aTimeout(10);
       await elementUpdated(el);
@@ -328,6 +408,7 @@ describe('SchedulesSection', () => {
       const schedule = createMockSchedule();
       const el = await fixture<SchedulesSection>(
         html`<abode-schedules-section
+          .entryId=${'entry-1'}
           .hass=${createAdminHass({ schedules: [schedule] })}
         ></abode-schedules-section>`,
       );
@@ -367,7 +448,10 @@ describe('SchedulesSection', () => {
       } as HomeAssistant;
 
       const el = await fixture<SchedulesSection>(
-        html`<abode-schedules-section .hass=${hass}></abode-schedules-section>`,
+        html`<abode-schedules-section
+          .entryId=${'entry-1'}
+          .hass=${hass}
+        ></abode-schedules-section>`,
       );
       await aTimeout(10);
       await elementUpdated(el);
@@ -404,7 +488,10 @@ describe('SchedulesSection', () => {
       } as HomeAssistant;
 
       const el = await fixture<SchedulesSection>(
-        html`<abode-schedules-section .hass=${hass}></abode-schedules-section>`,
+        html`<abode-schedules-section
+          .entryId=${'entry-1'}
+          .hass=${hass}
+        ></abode-schedules-section>`,
       );
       await aTimeout(10);
       await elementUpdated(el);
@@ -438,7 +525,10 @@ describe('SchedulesSection', () => {
       } as HomeAssistant;
 
       const el = await fixture<SchedulesSection>(
-        html`<abode-schedules-section .hass=${hass}></abode-schedules-section>`,
+        html`<abode-schedules-section
+          .entryId=${'entry-1'}
+          .hass=${hass}
+        ></abode-schedules-section>`,
       );
       await aTimeout(10);
       await elementUpdated(el);
