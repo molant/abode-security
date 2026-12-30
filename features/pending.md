@@ -157,6 +157,13 @@ The frontend panel (`frontend/src/abode-panel.ts`) currently implements Actions 
       Verification with MCP Tools". It is the only check that the optional
       account picker renders from `services.yaml`.
 
+- [ ] Run the multi-account Phase 6 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the step is in
+      `multi-account/phase-6-unique-ids.md` under "Manual Verification with
+      MCP Tools". It is the only check that a registry written by `main`
+      keeps every entity_id through the unique_id and device identifier
+      rename, with no duplicate unique_id lines in the HA log.
+
 ## Documentation
 
 - [ ] Add API documentation for frontend components
