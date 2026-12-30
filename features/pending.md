@@ -164,6 +164,13 @@ The frontend panel (`frontend/src/abode-panel.ts`) currently implements Actions 
       keeps every entity_id through the unique_id and device identifier
       rename, with no duplicate unique_id lines in the HA log.
 
+- [ ] Run the multi-account Phase 8 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the steps are in
+      `multi-account/phase-8-frontend.md` under "Manual Verification with
+      MCP Tools". They are the only browser check of the panel with two
+      accounts and with one, and they produce the screenshots the Phase 8 PR
+      still lacks.
+
 ## Documentation
 
 - [ ] Add API documentation for frontend components
