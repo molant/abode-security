@@ -2,16 +2,18 @@
 
 import contextlib
 import json
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from unittest.mock import AsyncMock, Mock, patch
 
 # Vendored abode library is in custom_components/abode_security/abode
 # Use proper absolute imports for test code
 import pytest
 from aioresponses import aioresponses  # noqa: E402
+from homeassistant.core import HomeAssistant
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.abode_security.abode.helpers import urls as url  # noqa: N812
-from tests.common import load_fixture  # noqa: E402
+from tests.common import MOCK_ACCOUNTS, load_fixture  # noqa: E402
 
 URL = url
 
@@ -299,6 +301,58 @@ async def abode_with_mock_server(
             os.environ["ABODE_BASE_URL"] = original_url
         elif "ABODE_BASE_URL" in os.environ:
             del os.environ["ABODE_BASE_URL"]
+
+
+@pytest.fixture
+async def two_mock_accounts(
+    hass: HomeAssistant, mock_server_client: dict[str, str]
+) -> AsyncGenerator[tuple[MockConfigEntry, MockConfigEntry]]:
+    """Set up one config entry per mock account and yield both, account 1 first.
+
+    `single_config_entry` only aborts config flows, so two entries added
+    directly both load.
+    """
+    import importlib
+
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
+
+    from custom_components.abode_security.const import CONF_POLLING, DOMAIN
+
+    original_url = os.environ.get("ABODE_BASE_URL")
+    os.environ["ABODE_BASE_URL"] = mock_server_client["base_url"]
+    importlib.reload(url)
+
+    try:
+        entries = []
+        for username, password in MOCK_ACCOUNTS:
+            entry = MockConfigEntry(
+                domain=DOMAIN,
+                title=username,
+                unique_id=username,
+                data={
+                    CONF_USERNAME: username,
+                    CONF_PASSWORD: password,
+                    CONF_POLLING: False,
+                },
+            )
+            entry.add_to_hass(hass)
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+            entries.append(entry)
+
+        yield tuple(entries)
+
+        for entry in entries:
+            if entry.state is ConfigEntryState.LOADED:
+                await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+    finally:
+        if original_url is not None:
+            os.environ["ABODE_BASE_URL"] = original_url
+        elif "ABODE_BASE_URL" in os.environ:
+            del os.environ["ABODE_BASE_URL"]
+        importlib.reload(url)
 
 
 # --- Integration test socket gating -----------------------------------------

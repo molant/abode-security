@@ -21,6 +21,12 @@ from custom_components.abode_security.shared_runtime import (
     SharedRuntime,
 )
 
+# (username, password) of each mock server account, account 1 first.
+MOCK_ACCOUNTS = (
+    ("test@example.com", "testpassword"),
+    ("test2@example.com", "testpassword2"),
+)
+
 
 def install_shared_runtime(
     hass: HomeAssistant, *, action_manager, config_store, trigger
