@@ -8,7 +8,6 @@ Add the integration from **Settings → Devices & Services → Add Integration �
 
 - **Abode Email** — your Abode account email
 - **Abode Password** — your Abode account password
-- **Enable Polling** — poll the Abode API for updates (default: on)
 
 > Two-factor authentication is not currently supported.
 
