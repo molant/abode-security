@@ -7,7 +7,7 @@ a read-only Store and never written, so a downgrade still finds it.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
@@ -78,22 +78,30 @@ def _alarm_target(
     )
 
 
+class V1Conversion(NamedTuple):
+    """What the import produced, and what it has to report."""
+
+    actions: list[AbodeAction]
+    # Names of actions with an alarm that could not be resolved.
+    unresolved: list[str]
+    # Names of actions cut down to MAX_TARGETS.
+    truncated: list[str]
+    # Records failing v1 validation: a count, "all" for an unreadable file, or None.
+    dropped: str | None
+
+
 def convert_v1_records(
     hass: HomeAssistant, raw: Any, default_entry_id: str
-) -> tuple[list[AbodeAction], list[str], str | None]:
-    """Return converted actions, unresolved action names, and what was dropped.
-
-    The second item names the actions whose alarm could not be resolved. The
-    last is the number of records that failed v1 validation, "all"
-    when the file lacks the ``{"actions": {...}}`` shape, or None.
-    """
+) -> V1Conversion:
+    """Convert the legacy file's records into v2 actions."""
     actions_data = raw.get("actions") if isinstance(raw, dict) else None
     if not isinstance(actions_data, dict):
         _LOGGER.warning("Legacy action storage is unreadable; nothing imported")
-        return [], [], "all"
+        return V1Conversion([], [], [], "all")
 
     actions: list[AbodeAction] = []
     unresolved: list[str] = []
+    truncated: list[str] = []
     seen: set[str] = set()
     skipped = 0
     for key, record in actions_data.items():
@@ -124,7 +132,7 @@ def convert_v1_records(
         if len(targets) > MAX_TARGETS:
             # The v2 loader would drop the whole record otherwise.
             targets = targets[:MAX_TARGETS]
-            missed = True
+            truncated.append(fields["name"])
         if missed:
             unresolved.append(fields["name"])
         if not targets:
@@ -141,7 +149,9 @@ def convert_v1_records(
             ]
         actions.append(AbodeAction(**fields, targets=targets))
 
-    return actions, unresolved, str(skipped) if skipped else None
+    return V1Conversion(
+        actions, unresolved, truncated, str(skipped) if skipped else None
+    )
 
 
 async def async_load_legacy(hass: HomeAssistant) -> Any:

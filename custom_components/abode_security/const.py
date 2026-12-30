@@ -65,6 +65,7 @@ REPAIR_ISSUE_ACTION_ALARM_FAILED = "action_alarm_failed"
 REPAIR_ISSUE_UNTRIGGERABLE_ALARM = "action_untriggerable_alarm"
 REPAIR_ISSUE_MIGRATION_ALARM_UNRESOLVED = "action_migration_alarm_unresolved"
 REPAIR_ISSUE_MIGRATION_RECORDS_DROPPED = "action_migration_records_dropped"
+REPAIR_ISSUE_MIGRATION_TARGETS_TRUNCATED = "action_migration_targets_truncated"
 
 # Upper bound on an action's targets (account + alarm type pairs).
 MAX_TARGETS = 8
