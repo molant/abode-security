@@ -271,6 +271,12 @@ In the event payload, `alarms_triggered` and `alarms_failed` are both empty list
 
 ---
 
+## Abode automations and integration actions
+
+Keep each rule in one place. Automations made in the Abode app run on Abode's side, and actions made in this integration's panel run in Home Assistant; neither knows about the other. If you rebuild an Abode automation as an integration action, for example to cover a second account, both fire on the same sensor: two alarms, two notifications. Move the rule rather than copying it: create the integration action, then delete or disable the Abode automation.
+
+---
+
 ## Testing without arming the panel
 
 The `abode_security.fire_test_notification` action runs the full event-fire and snapshot-capture path for a chosen Abode action — but skips the alarm `switch.turn_on` calls, the mode gate, and the debounce. It writes a real JPEG under `/config/www/abode_security_snapshots/` (when the sensor has a co-located camera) and fires a real `abode_security.action_triggered` event, so your blueprint or automation reacts exactly as it would for a real trigger.

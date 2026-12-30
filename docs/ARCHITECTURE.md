@@ -483,6 +483,10 @@ Each `entities/sensors` item carries `source`, which the action editor shows as 
 | `reauth` | Re-prompts password on `ConfigEntryAuthFailed` |
 | Options flow | Polling interval, event enable, retry count, debug logging |
 
+Each Abode account is one config entry. The entry's unique_id is `helpers.normalize_username` of the login (stripped, lower-cased), so the user step aborts with `already_configured` before logging in when the account is already set up in another spelling. `entry.data` keeps the username as typed, because Abode may care about case at login and because `CookieStore` keys the account's cookie file on it: setup, removal and reauth all open the file through the stored username, never the unique_id. Reauth compares the normalised login with the normalised unique_id, or with the stored username when the entry has none, and aborts with `reauth_wrong_account` on a mismatch.
+
+Entries are `VERSION` 1, `MINOR_VERSION` 2. `async_migrate_entry` moves a minor-1 entry to the normalised unique_id. When another entry already holds that id (the same account added twice in different spellings), it leaves this entry's unique_id as it is and logs a warning, and setup's `unique_id is None` backfill applies the same check, so two entries never share an id and setup never fails over it.
+
 Storage split:
 
 - **Entry data** (immutable after install) — username, password, polling flag

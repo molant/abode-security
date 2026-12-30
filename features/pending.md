@@ -171,6 +171,18 @@ The frontend panel (`frontend/src/abode-panel.ts`) currently implements Actions 
       accounts and with one, and they produce the screenshots the Phase 8 PR
       still lacks.
 
+- [ ] Run the multi-account Phase 9 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the steps are in
+      `multi-account/phase-9-enable.md` under "Manual Verification with MCP
+      Tools". They are the only check that a second account can be added
+      from the Add Integration dialog, and that removing it leaves the first
+      account running.
+
+- [ ] Delete the legacy `abode_security_actions` and `abode_security_schedules`
+      storage files once multi-account has shipped stable. They are kept so a
+      downgrade finds the pre-upgrade data; see "Migrations" in
+      `multi-account/README.md`.
+
 ## Documentation
 
 - [ ] Add API documentation for frontend components

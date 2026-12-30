@@ -11,6 +11,20 @@ Add the integration from **Settings → Devices & Services → Add Integration �
 
 > Two-factor authentication is not currently supported.
 
+## Multiple accounts
+
+Every Abode account, one base unit each, is a separate entry of this integration. To add another, repeat **Settings → Devices & Services → Add Integration → Abode Security** with that account's login. The account is identified by its email with case and surrounding spaces ignored, so `Me@Example.com` and `me@example.com` are the same account and the second attempt is refused as already configured.
+
+With more than one account:
+
+- **Options** are per account: each entry has its own **Configure** dialog.
+- **Modes** shows one section per account, with that account's panel, modes and Home schedules. Each account's schedules arm and disarm only its own panel.
+- **Actions** is one list across all accounts. An action watches any Home Assistant sensors and has one target per panel it acts on: the alarm to raise on that panel (or **Event only**) and the modes of that panel in which it applies. A target fires only while its own panel is in one of its modes; the others still fire. See the [`targets` field](./notifications.md#targets--what-each-account-did) of the event.
+- **Snapshot retention** is one setting shared by every account: **Keep snapshots for N days** at the top of the **Cameras** tab.
+- **Services** that act on an account take a `config_entry_id`; see [Choosing the account](#choosing-the-account).
+
+Removing an account deletes its schedules and drops its targets from every action. An action left with no target is disabled and raises a repair issue. The other accounts keep running.
+
 ## Options
 
 After setup, open the integration's **Configure** dialog to tune:
