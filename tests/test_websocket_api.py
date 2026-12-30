@@ -16,7 +16,7 @@ from custom_components.abode_security.websocket_api import (
     async_register_websocket_commands,
 )
 
-from .common import install_loaded_entry, install_shared_runtime
+from .common import install_loaded_entry, install_shared_runtime, register_abode_panel
 
 
 @pytest.fixture
@@ -47,9 +47,17 @@ async def setup_websocket_api(hass, action_manager, config_store):
         config_store=config_store,
         trigger=ActionTriggerCoordinator(hass, action_manager, config_store),
     )
-    install_loaded_entry(hass, mode_changer=HAModeChanger(hass))
+    entry = install_loaded_entry(hass)
+    entry.runtime_data.mode_changer = HAModeChanger(hass, entry.entry_id)
+    register_abode_panel(hass, entry)
     async_register_websocket_commands(hass)
     return action_manager
+
+
+def _loaded_entry(hass):
+    """The one loaded account the fixture installs."""
+    (entry,) = hass.config_entries.async_loaded_entries(DOMAIN)
+    return entry
 
 
 def _get_manager(hass):
@@ -1160,6 +1168,7 @@ class TestWebSocketModesAPI:
             platform=DOMAIN,
             unique_id="abode-test-uid",
             suggested_object_id="house",  # → alarm_control_panel.house
+            config_entry=_loaded_entry(hass),
         )
         hass.states.async_set("alarm_control_panel.house", "disarmed")
 
@@ -1196,6 +1205,7 @@ class TestWebSocketModesAPI:
             platform=DOMAIN,
             unique_id="abode-test-uid-list",
             suggested_object_id="my_security_system",
+            config_entry=_loaded_entry(hass),
         )
         hass.states.async_set("alarm_control_panel.my_security_system", "armed_home")
 
