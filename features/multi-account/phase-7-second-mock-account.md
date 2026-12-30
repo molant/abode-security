@@ -70,16 +70,16 @@ CLAUDE.md                        # update (ALREADY EXISTS): mock creds line list
 
 ### Sub-Phase B: Two-entry integration tests
 
-- [ ] `conftest.py`: a fixture that adds two `MockConfigEntry`s (one per mock account) with `add_to_hass`, sets each up with `hass.config_entries.async_setup(entry.entry_id)` against the mock server, and yields both. `single_config_entry` only aborts config flows (`_support_single_config_entry_only` in HA's `config_entries.py`), so both entries load before Phase 9 and no xfail marker is needed. Phase 9 tests the config-flow side of the flag.
+- [x] `conftest.py`: a fixture that adds two `MockConfigEntry`s (one per mock account) with `add_to_hass`, sets each up with `hass.config_entries.async_setup(entry.entry_id)` against the mock server, and yields both. `single_config_entry` only aborts config flows (`_support_single_config_entry_only` in HA's `config_entries.py`), so both entries load before Phase 9 and no xfail marker is needed. Phase 9 tests the config-flow side of the flag.
 
 #### Tests (`tests/test_multi_account_integration.py`)
-- [ ] Both entries load. Each has its own `alarm_control_panel` with a distinct entity_id, and the entity registry holds no unique_id twice for platform `abode_security`. Iterate the registry and count; don't spot-check one entity.
-- [ ] The device registry holds two distinct panel devices, and the `SR:PIR` devices of the two accounts are two separate HA devices.
-- [ ] Setting account 2's panel to Away through `alarm_control_panel.alarm_arm_away` changes account 2's mock mode only: `GET /api/test/state?username=test2@example.com` reports `away`, `?username=test@example.com` still reports `standby`, and account 1's panel entity stays `disarmed`.
-- [ ] An action targeting account 2's Panic fires when account 2's panel is in Away, and turns on account 2's manual-alarm switch, not account 1's.
-- [ ] A schedule created on account 1 (WS `schedules/create` with `entry_id`) appears in account 1's list only.
-- [ ] Unloading account 1 leaves account 2's panel available and its actions still firing.
-- [ ] `abode_security.enable_test_mode` without `config_entry_id` fails with `config_entry_required`. With account 2's id, it changes account 2 only.
+- [x] Both entries load. Each has its own `alarm_control_panel` with a distinct entity_id, and the entity registry holds no unique_id twice for platform `abode_security`. Iterate the registry and count; don't spot-check one entity.
+- [x] The device registry holds two distinct panel devices, and the `SR:PIR` devices of the two accounts are two separate HA devices.
+- [x] Setting account 2's panel to Away through `alarm_control_panel.alarm_arm_away` changes account 2's mock mode only: `GET /api/test/state?username=test2@example.com` reports `away`, `?username=test@example.com` still reports `standby`, and account 1's panel entity stays `disarmed`. The mock records the mode but pushes no `com.goabode.gateway.mode`, so the test sends that push to account 2 through `POST /api/test/emit?username=` and waits for the entity to show Away. The mock's `PUT /api/v1/panel/mode/{area}/{mode}` also accepts the area `1` the client sends, which it used to reject with 400.
+- [x] An action targeting account 2's Panic fires when account 2's panel is in Away, and turns on account 2's manual-alarm switch, not account 1's.
+- [x] A schedule created on account 1 (WS `schedules/create` with `entry_id`) appears in account 1's list only.
+- [x] Unloading account 1 leaves account 2's panel available and its actions still firing.
+- [x] `abode_security.enable_test_mode` without `config_entry_id` fails with `config_entry_required`. With account 2's id, it changes account 2 only.
 - [x] Mock server auth, with plain `aiohttp` against the running mock: `GET /api/v1/panel` with account 2's login `token` as `ABODE-API-KEY` returns MAC `66:77:88:99:AA:BB`. With `ABODE-API-KEY: bogus` it returns 401. With no header it returns account 1's panel.
 
 ### Build Verification (required before marking phase complete)

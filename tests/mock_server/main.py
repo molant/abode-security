@@ -334,10 +334,11 @@ async def set_panel_mode(
     Set alarm panel mode.
 
     Valid modes: standby, home, away
-    Valid areas: area_1, area_2
+    Valid areas: 1, 2 (what the client sends), and area_1, area_2
+    (what the E2E helper sends)
     """
     valid_modes = ["standby", "home", "away"]
-    valid_areas = ["area_1", "area_2"]
+    valid_areas = ["1", "2", "area_1", "area_2"]
 
     if area not in valid_areas:
         raise HTTPException(
