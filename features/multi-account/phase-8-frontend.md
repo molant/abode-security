@@ -124,10 +124,10 @@ custom_components/abode_security/www/abode-security-panel.js  # update (ALREADY 
 
 ### Sub-Phase E: Cameras tab retention field
 
-- [ ] A "Keep snapshots for N days" number field (1–365) at the top of `cameras-tab.ts`. Its value comes from `config/get` and it saves on change through `setIntegrationConfig`. An out-of-range value shows an inline error and isn't sent. A server error is shown with `role="alert"`.
+- [x] A "Keep snapshots for N days" number field (1–365) at the top of `cameras-tab.ts`. Its value comes from `config/get` and it saves on change through `setIntegrationConfig`. An out-of-range value shows an inline error and isn't sent. A server error is shown with `role="alert"`.
 
 #### Tests
-- [ ] Entering 10 sends `config/set` with `snapshot_retention_days: 10`. Entering 0 sends nothing and shows the error.
+- [x] Entering 10 sends `config/set` with `snapshot_retention_days: 10`. Entering 0 sends nothing and shows the error.
 
 ### Build Verification (required before marking phase complete)
 
