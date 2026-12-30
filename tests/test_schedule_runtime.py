@@ -10,6 +10,7 @@ mock Abode server.  Time control relies on:
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -3382,6 +3383,29 @@ class TestEventPayloads:
             entry_id="bare-entry-id",
         )
         assert mgr._entry_title() == "bare-entry-id"
+
+
+class TestLogPrefix:
+    async def test_log_lines_carry_the_account_title(
+        self,
+        hass: HomeAssistant,
+        manager: ScheduleManager,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Two accounts' schedule logs can be told apart."""
+        _set_panel(hass, "armed_away")
+        pair = await manager.async_create(
+            weekdays=["mon"], arm_time="22:00", disarm_time="06:00"
+        )
+        with caplog.at_level(
+            logging.INFO, logger="custom_components.abode_security.scheduling"
+        ):
+            await manager.async_arm(pair.id)
+        await hass.async_block_till_done()
+
+        skipped = [r.getMessage() for r in caplog.records if "skipped" in r.message]
+        assert skipped
+        assert all(line.startswith(f"[{_ENTRY_TITLE}] ") for line in skipped)
 
 
 class TestIdempotency:

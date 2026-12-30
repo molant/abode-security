@@ -33,6 +33,7 @@ from ..const import (
     MAX_SCHEDULE_NAME_LENGTH,
     REPAIR_ISSUE_SCHEDULE_FIRE_FAILED,
 )
+from ..helpers import EntryLogAdapter
 from .clock import Clock
 from .mode_changer import ModeChanger
 from .models import (
@@ -127,6 +128,7 @@ class ScheduleManager:
         """Initialize the manager with injected dependencies."""
         self._hass = hass
         self._entry_id = entry_id
+        self._log = EntryLogAdapter(_LOGGER, self._entry_title())
         self._store = store
         self._clock = clock
         self._scheduler_clock = scheduler_clock
@@ -274,7 +276,7 @@ class ScheduleManager:
             if isinstance(result, BaseException) and not isinstance(
                 result, asyncio.CancelledError
             ):
-                _LOGGER.error(
+                self._log.error(
                     "Schedule task failed during shutdown: %s", result, exc_info=result
                 )
 
@@ -297,7 +299,7 @@ class ScheduleManager:
             # Name the coroutine: five different coroutines reach this, and
             # "work was dropped" without saying which is not much help to
             # someone debugging a schedule that skipped a reload.
-            _LOGGER.debug(
+            self._log.debug(
                 "Dropped %s; schedule manager is shut down",
                 getattr(coro, "__qualname__", coro),
             )
@@ -503,14 +505,14 @@ class ScheduleManager:
             # reports ARMED and `async_disarm` will act, past the grace it
             # reports IDLE and `async_disarm` would no-op anyway.
             if -delay > DISARM_WINDOW_GRACE.total_seconds():
-                _LOGGER.warning(
+                self._log.warning(
                     "Disarm delay for '%s' is %s s (past the grace window); "
                     "skipping timer",
                     pair.name or pair.id,
                     delay,
                 )
                 return
-            _LOGGER.info(
+            self._log.info(
                 "Disarm boundary for '%s' already passed by %s s; disarming now",
                 pair.name or pair.id,
                 -delay,
@@ -671,7 +673,7 @@ class ScheduleManager:
                 action="arm",
                 reason=SkipReason.AWAY_ACTIVE,
             )
-            _LOGGER.info("Schedule '%s' skipped (away_active)", pair.name or pair.id)
+            self._log.info("Schedule '%s' skipped (away_active)", pair.name or pair.id)
             return
 
         if panel_str == "armed_home":
@@ -690,7 +692,7 @@ class ScheduleManager:
                 action="arm",
                 reason=SkipReason.ALREADY_HOME,
             )
-            _LOGGER.info("Schedule '%s' skipped (already_home)", pair.name or pair.id)
+            self._log.info("Schedule '%s' skipped (already_home)", pair.name or pair.id)
             self._schedule_disarm(pair)
             return
 
@@ -709,7 +711,7 @@ class ScheduleManager:
                 action="arm",
                 reason=SkipReason.PANEL_UNAVAILABLE,
             )
-            _LOGGER.info(
+            self._log.info(
                 "Schedule '%s' skipped (panel_unavailable, state=%r)",
                 pair.name or pair.id,
                 panel_str,
@@ -751,7 +753,7 @@ class ScheduleManager:
                 attempts=err.attempts,
             )
             self._raise_fire_failed_issue(pair, str(err.last_error), "arm")
-            _LOGGER.warning(
+            self._log.warning(
                 "Schedule '%s' failed after %d attempts",
                 pair.name or pair.id,
                 err.attempts,
@@ -769,7 +771,7 @@ class ScheduleManager:
         pair = persisted
         self._fire_event(EVENT_SCHEDULE_FIRED, pair, action="arm", target_mode="home")
         self._clear_fire_failed_issue(pair.id)
-        _LOGGER.info("Schedule '%s' fired arm", pair.name or pair.id)
+        self._log.info("Schedule '%s' fired arm", pair.name or pair.id)
         self._schedule_disarm(pair)
 
     async def async_disarm(
@@ -819,7 +821,7 @@ class ScheduleManager:
                 action="disarm",
                 reason=SkipReason.MANUAL_OVERRIDE,
             )
-            _LOGGER.info(
+            self._log.info(
                 "Schedule '%s' skipped (manual_override)", pair.name or pair.id
             )
             return
@@ -840,7 +842,7 @@ class ScheduleManager:
                 action="disarm",
                 reason=SkipReason.PANEL_UNAVAILABLE,
             )
-            _LOGGER.info(
+            self._log.info(
                 "Schedule '%s' skipped (panel_unavailable, state=%r)",
                 pair.name or pair.id,
                 panel_str,
@@ -873,7 +875,7 @@ class ScheduleManager:
                 attempts=err.attempts,
             )
             self._raise_fire_failed_issue(pair, str(err.last_error), "disarm")
-            _LOGGER.warning(
+            self._log.warning(
                 "Schedule '%s' failed after %d attempts",
                 pair.name or pair.id,
                 err.attempts,
@@ -893,7 +895,7 @@ class ScheduleManager:
             EVENT_SCHEDULE_FIRED, pair, action="disarm", target_mode="standby"
         )
         self._clear_fire_failed_issue(pair.id)
-        _LOGGER.info("Schedule '%s' fired disarm", pair.name or pair.id)
+        self._log.info("Schedule '%s' fired disarm", pair.name or pair.id)
 
     # ------------------------------------------------------------------
     # Events and repair issues
@@ -1046,7 +1048,7 @@ class ScheduleManager:
                 )
                 if persisted is not None:
                     pair = persisted
-                _LOGGER.info(
+                self._log.info(
                     "Schedule '%s' reconciled (window elapsed)", pair.name or pair.id
                 )
                 continue
@@ -1059,7 +1061,7 @@ class ScheduleManager:
                 )
                 if persisted is not None:
                     pair = persisted
-                _LOGGER.info(
+                self._log.info(
                     "Schedule '%s' reconciled (panel not home)", pair.name or pair.id
                 )
                 continue
@@ -1079,7 +1081,7 @@ class ScheduleManager:
             self._set_disarm_handle(pair.id, handle)
             reconciled += 1
 
-        _LOGGER.info("Reconciled %d schedules on startup", reconciled)
+        self._log.info("Reconciled %d schedules on startup", reconciled)
 
     # ------------------------------------------------------------------
     # Manual-override listener — Sub-Phase E
@@ -1262,9 +1264,9 @@ class ScheduleManager:
             if _wants_a_panel(on_missing_panel):
                 # Say so once, then keep waiting: the subscription survives the
                 # backstop, so a panel that shows up later is still picked up.
-                _LOGGER.warning(on_missing_panel)
+                self._log.warning(on_missing_panel)
                 return
-            _LOGGER.debug(
+            self._log.debug(
                 "Abode panel entity still absent after %ss (%s); proceeding without it",
                 PANEL_WAIT_TIMEOUT,
                 key,
@@ -1280,7 +1282,7 @@ class ScheduleManager:
             async_call_later(self._hass, PANEL_WAIT_TIMEOUT, _panel_never_arrived)
         )
         self._panel_wait_handles[key] = _cancel_all
-        _LOGGER.debug(
+        self._log.debug(
             "Abode panel entity not present yet (%s); waiting for it to be added",
             key,
         )
@@ -1566,7 +1568,7 @@ class ScheduleManager:
                     action="arm",
                     reason=SkipReason.ALREADY_HOME,
                 )
-                _LOGGER.info(
+                self._log.info(
                     "Schedule '%s' adopted a manual arm (already_home)",
                     pair.name or pair.id,
                 )
@@ -1615,7 +1617,7 @@ class ScheduleManager:
                     action="disarm",
                     reason=SkipReason.MANUAL_OVERRIDE,
                 )
-                _LOGGER.info(
+                self._log.info(
                     "Schedule '%s' skipped (manual_override)", pair.name or pair.id
                 )
 
