@@ -253,4 +253,106 @@ describe('CamerasTab', () => {
       expect(events).to.have.lengthOf(0);
     });
   });
+
+  describe('snapshot retention field', () => {
+    type Call = { type: string; [key: string]: unknown };
+
+    async function renderRetention(setReply?: (call: Call) => unknown) {
+      const calls: Call[] = [];
+      const base = createMockHass();
+      const hass = createMockHass({
+        user: { is_admin: true },
+        callWS: (async (params: Call) => {
+          calls.push(params);
+          if (params.type === 'abode_security/config/set') {
+            return setReply
+              ? setReply(params)
+              : { debounce_seconds: 1, snapshot_retention_days: params.snapshot_retention_days };
+          }
+          return base.callWS(params);
+        }) as typeof base.callWS,
+      });
+      const el = await fixture<CamerasTab>(
+        html`<abode-cameras-tab .hass=${hass}></abode-cameras-tab>`,
+      );
+      await elementUpdated(el);
+      const input = el.shadowRoot!.querySelector<HTMLInputElement>('#retention-days')!;
+      return { el, input, calls };
+    }
+
+    async function enter(el: CamerasTab, input: HTMLInputElement, value: string) {
+      input.value = value;
+      input.dispatchEvent(new Event('change'));
+      await elementUpdated(el);
+    }
+
+    it('shows the value from config/get with a label', async () => {
+      const { el, input } = await renderRetention();
+      expect(input.value).to.equal('30');
+      expect(el.shadowRoot!.querySelector('label[for="retention-days"]')?.textContent).to.equal(
+        'Keep snapshots for',
+      );
+    });
+
+    it('entering 10 sends config/set with snapshot_retention_days: 10', async () => {
+      const { el, input, calls } = await renderRetention();
+      await enter(el, input, '10');
+      expect(calls.filter((c) => c.type === 'abode_security/config/set')).to.deep.equal([
+        { type: 'abode_security/config/set', snapshot_retention_days: 10 },
+      ]);
+      expect(el.shadowRoot!.querySelector('.retention-error')).to.not.exist;
+    });
+
+    it('entering 0 sends nothing and shows the error', async () => {
+      const { el, input, calls } = await renderRetention();
+      for (const value of ['0', '366', '2.5', '']) {
+        await enter(el, input, value);
+        expect(el.shadowRoot!.querySelector('[role="alert"]')?.textContent).to.equal(
+          'Enter a whole number of days from 1 to 365',
+        );
+        expect(input.value).to.equal('30');
+      }
+      expect(calls.some((c) => c.type === 'abode_security/config/set')).to.be.false;
+    });
+
+    it('shows a server error as an alert', async () => {
+      const { el, input } = await renderRetention(() => {
+        throw { code: 'unauthorized', message: 'Unauthorized' };
+      });
+      await enter(el, input, '10');
+      expect(el.shadowRoot!.querySelector('[role="alert"]')?.textContent).to.equal('Unauthorized');
+      expect(input.value, 'the field shows the value still in effect').to.equal('30');
+    });
+
+    it('shows an alert and no field when config/get fails', async () => {
+      const base = createMockHass();
+      const hass = createMockHass({
+        callWS: (async (params: { type: string }) => {
+          if (params.type === 'abode_security/config/get') {
+            throw { code: 'not_ready', message: 'Config store not initialized' };
+          }
+          return base.callWS(params);
+        }) as typeof base.callWS,
+      });
+      const el = await fixture<CamerasTab>(
+        html`<abode-cameras-tab .hass=${hass}></abode-cameras-tab>`,
+      );
+      await elementUpdated(el);
+      expect(el.shadowRoot!.querySelector('.retention [role="alert"]')?.textContent).to.equal(
+        'Config store not initialized',
+      );
+      expect(el.shadowRoot!.querySelector('#retention-days')).to.not.exist;
+    });
+
+    it('is read-only for non-admins', async () => {
+      const el = await fixture<CamerasTab>(html`
+        <abode-cameras-tab
+          .hass=${createMockHass({ user: { is_admin: false } })}
+        ></abode-cameras-tab>
+      `);
+      await elementUpdated(el);
+      expect(el.shadowRoot!.querySelector<HTMLInputElement>('#retention-days')!.disabled).to.be
+        .true;
+    });
+  });
 });
