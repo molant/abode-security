@@ -13,7 +13,9 @@ from homeassistant.components.websocket_api.decorators import (
     require_admin,
     websocket_command,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import CONF_USERNAME
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
@@ -27,9 +29,11 @@ from .action_manager import (
 from .config_store import MAX_SNAPSHOT_RETENTION_DAYS, MIN_SNAPSHOT_RETENTION_DAYS
 from .const import CONF_DEBUG_LOGGING, DOMAIN, TRIGGERABLE_ALARM_TYPES
 from .helpers import (
+    ENTRY_ID,
     MANUAL_ALARM_UNIQUE_ID_MARKER,
     find_abode_alarm_panel,
-    sole_loaded_system,
+    loaded_abode_entries,
+    resolve_ws_entry,
 )
 from .scheduling.mode_changer import ModeChangeFailed, ModeChanger
 from .scheduling.models import ChangeSource
@@ -220,6 +224,9 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
         dynamically by `find_abode_alarm_panel`), so gating here would
         be security theater. The two counts are counts only, not the
         actions themselves (those go through the gated `actions/*`).
+      - `accounts/list` returns each account's `config_entry_id`, title,
+        panel entity_id and loaded flag. Its `username` (the Abode login
+        email) is `None` for non-admins.
       - `config/get` (currently just `debounce_seconds`). If you add a
         sensitive field to `ConfigStore`, either gate `config/get` or
         split the schema — don't quietly widen what non-admins can
@@ -238,6 +245,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_actions_toggle)
     websocket_api.async_register_command(hass, websocket_actions_test)
     # Entity query endpoints
+    websocket_api.async_register_command(hass, websocket_accounts_list)
     websocket_api.async_register_command(hass, websocket_modes_list)
     websocket_api.async_register_command(hass, websocket_modes_set)
     websocket_api.async_register_command(hass, websocket_entities_sensors)
@@ -266,10 +274,17 @@ def _get_trigger_coordinator(hass: HomeAssistant) -> ActionTriggerCoordinator | 
     return shared.trigger if shared else None
 
 
-def _get_mode_changer(hass: HomeAssistant) -> ModeChanger | None:
-    """Get the sole loaded account's ModeChanger, or None."""
-    system = sole_loaded_system(hass)
-    return system.mode_changer if system else None
+def _get_mode_changer(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> ModeChanger | None:
+    """Return the addressed account's ModeChanger, else send the error."""
+    entry = resolve_ws_entry(hass, connection, msg)
+    if entry is None:
+        return None
+    mode_changer: ModeChanger | None = entry.runtime_data.mode_changer
+    if mode_changer is None:
+        connection.send_error(msg["id"], "not_ready", "Mode changer not initialized")
+    return mode_changer
 
 
 # --- Action CRUD Endpoints ---
@@ -612,14 +627,45 @@ STATE_TO_MODE = {
     "armed_away": "away",
 }
 
-# `find_abode_alarm_panel` (resolves the panel via entity registry, falling
-# back to entity_id prefix) lives in `helpers` so `action_trigger` can share
-# the same lookup. See helpers.py for the rationale.
+
+@websocket_command(
+    {
+        vol.Required("type"): "abode_security/accounts/list",
+    }
+)
+@callback
+def websocket_accounts_list(
+    hass: HomeAssistant,
+    connection: ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """List every Abode account, loaded or not, sorted by title.
+
+    Login emails go to admins only; everyone else gets ``username: None``.
+    """
+    is_admin = connection.user.is_admin
+    accounts = []
+    entries = sorted(
+        hass.config_entries.async_entries(DOMAIN), key=lambda e: e.title.casefold()
+    )
+    for entry in entries:
+        panel_state = find_abode_alarm_panel(hass, entry.entry_id)
+        accounts.append(
+            {
+                "config_entry_id": entry.entry_id,
+                "title": entry.title,
+                "username": entry.data.get(CONF_USERNAME) if is_admin else None,
+                "panel_entity_id": panel_state.entity_id if panel_state else None,
+                "loaded": entry.state is ConfigEntryState.LOADED,
+            }
+        )
+    connection.send_result(msg["id"], {"accounts": accounts})
 
 
 @websocket_command(
     {
         vol.Required("type"): "abode_security/modes/list",
+        vol.Optional(ENTRY_ID): str,
     }
 )
 @async_response
@@ -631,8 +677,14 @@ async def websocket_modes_list(
     """Handle listing available modes with metadata."""
     action_manager = _get_action_manager(hass)
 
-    # Find the active mode from the abode alarm_control_panel entity, if any.
-    panel_state = find_abode_alarm_panel(hass)
+    # With no id and no loaded account, answer with no panel rather than an
+    # error, as before accounts were addressable.
+    panel_state = None
+    if ENTRY_ID in msg or loaded_abode_entries(hass):
+        entry = resolve_ws_entry(hass, connection, msg)
+        if entry is None:
+            return
+        panel_state = find_abode_alarm_panel(hass, entry.entry_id)
     active_mode = STATE_TO_MODE.get(panel_state.state) if panel_state else None
 
     # Fetch the full action list once, then bucket per mode below.
@@ -685,6 +737,7 @@ async def websocket_modes_list(
 @websocket_command(
     {
         vol.Required("type"): "abode_security/modes/set",
+        vol.Optional(ENTRY_ID): str,
         vol.Required("mode_id"): vol.In(VALID_MODES),
     }
 )
@@ -701,9 +754,8 @@ async def websocket_modes_set(
     can distinguish schedule-initiated changes from user changes via Context.id.
     """
     mode_id = msg["mode_id"]
-    mode_changer = _get_mode_changer(hass)
+    mode_changer = _get_mode_changer(hass, connection, msg)
     if mode_changer is None:
-        connection.send_error(msg["id"], "not_ready", "Mode changer not initialized")
         return
     try:
         await mode_changer.async_set_mode(mode_id, ChangeSource.USER_WS)

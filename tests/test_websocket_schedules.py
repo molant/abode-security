@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import logging
-
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 
@@ -265,21 +263,56 @@ class TestSchedulesWS:
         assert not resp2["success"]
         assert resp2["error"]["code"] == "not_found"
 
-    # --- not_ready ---
+    # --- entry_id scoping ---
 
-    async def test_list_not_ready_with_two_loaded_entries(
-        self, hass, hass_ws_client, caplog
+    async def test_list_entry_required_with_two_loaded_entries(
+        self, hass, hass_ws_client
     ) -> None:
-        """With two loaded accounts no single manager is picked (Phase 3 adds entry_id)."""
+        """With two loaded accounts no single manager is picked."""
         install_loaded_entry(hass, schedule_manager=_manager(hass))
 
-        with caplog.at_level(logging.DEBUG, logger="custom_components.abode_security"):
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "abode_security/schedules/list"})
+        resp = await client.receive_json()
+
+        assert resp["error"]["code"] == "entry_required"
+
+    async def test_create_with_entry_id_stores_in_that_accounts_store(
+        self, hass, hass_ws_client, schedule_manager
+    ) -> None:
+        other = install_loaded_entry(hass)
+        other_manager = ScheduleManager(
+            hass,
+            make_schedules_store(hass, other.entry_id),
+            HAClock(hass),
+            HAScheduleClock(hass),
+            HAModeChanger(hass, other.entry_id),
+            entry_id=other.entry_id,
+        )
+        other.runtime_data.schedule_manager = other_manager
+        await other_manager.async_setup()
+
+        try:
             client = await hass_ws_client(hass)
-            await client.send_json({"id": 1, "type": "abode_security/schedules/list"})
+            await client.send_json(
+                {
+                    "id": 1,
+                    "type": "abode_security/schedules/create",
+                    "entry_id": other.entry_id,
+                    "weekdays": ["mon"],
+                    "arm_time": "22:00",
+                    "disarm_time": "06:00",
+                }
+            )
             resp = await client.receive_json()
 
-        assert resp["error"]["code"] == "not_ready"
-        assert "2 Abode entries loaded" in caplog.text
+            assert resp["success"]
+            assert [p.id for p in await other_manager.async_get_all()] == [
+                resp["result"]["id"]
+            ]
+            assert await schedule_manager.async_get_all() == []
+        finally:
+            await other_manager.async_shutdown()
 
     async def test_list_not_ready_without_loaded_entries(
         self, hass, hass_ws_client, loaded_entry

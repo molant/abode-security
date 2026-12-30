@@ -64,10 +64,18 @@ def register_abode_panel(
 
 
 def install_loaded_entry(
-    hass: HomeAssistant, *, schedule_manager=None, mode_changer=None
+    hass: HomeAssistant,
+    *,
+    schedule_manager=None,
+    mode_changer=None,
+    state: ConfigEntryState = ConfigEntryState.LOADED,
+    **entry_kwargs: Any,
 ) -> MockConfigEntry:
-    """Add a LOADED entry whose runtime_data carries only the schedule stack."""
-    entry = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED)
+    """Add an entry (LOADED by default) whose runtime_data is the schedule stack.
+
+    ``entry_kwargs`` (title, data, ...) go to MockConfigEntry.
+    """
+    entry = MockConfigEntry(domain=DOMAIN, state=state, **entry_kwargs)
     entry.add_to_hass(hass)
     entry.runtime_data = SimpleNamespace(
         schedule_manager=schedule_manager, mode_changer=mode_changer
