@@ -188,6 +188,25 @@ async def test_setup_reads_tuning_from_entry_options(
     assert isinstance(system.retry_count, int)
 
 
+async def test_setup_builds_client_with_configured_retry_count(
+    hass: HomeAssistant, mock_abode: Mock
+) -> None:
+    """The client gets the option at construction, before its first request."""
+    with patch(
+        "custom_components.abode_security.abode.client.Client",
+        return_value=mock_abode,
+    ) as client_class:
+        await setup_platform(
+            hass,
+            ALARM_DOMAIN,
+            data={CONF_RETRY_COUNT: 2},
+            options={CONF_RETRY_COUNT: 5.0},
+        )
+
+    client_class.assert_called_once()
+    assert client_class.call_args.kwargs["retry_count"] == 5
+
+
 async def test_setup_falls_back_to_entry_data_then_defaults(
     hass: HomeAssistant, mock_abode: object
 ) -> None:
