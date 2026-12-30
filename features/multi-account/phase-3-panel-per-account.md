@@ -1,5 +1,5 @@
 ---
-status: pending
+status: done
 ---
 
 # Phase 3: Panel per account
@@ -110,16 +110,18 @@ New command, not admin (same level as `modes/list`):
 
 ### Sub-Phase C: Docs
 
-- [ ] `docs/ARCHITECTURE.md`: `find_abode_alarm_panel` resolves per entry (no entity_id fallback on that path), `ScheduleManager` and `HAModeChanger` take `entry_id`, and the `entry_id` parameter and its errors on the modes and schedules commands. Add `accounts/list` to the WebSocket command list.
+- [x] `docs/ARCHITECTURE.md`: `find_abode_alarm_panel` resolves per entry (no entity_id fallback on that path), `ScheduleManager` and `HAModeChanger` take `entry_id`, and the `entry_id` parameter and its errors on the modes and schedules commands. Add `accounts/list` to the WebSocket command list.
 
 ### Build Verification (required before marking phase complete)
 
-- [ ] `./scripts/check.sh`: zero errors. Read the whole output.
-- [ ] `uv run pytest -m integration`: no new failures compared with the baseline.
-- [ ] `cd frontend && npm test` passes. The frontend is untouched and must still work.
-- [ ] Mark `status: done` only after all of the above pass.
+- [x] `./scripts/check.sh`: zero errors. Read the whole output.
+- [x] `uv run pytest -m integration`: no new failures compared with the baseline.
+- [x] `cd frontend && npm test` passes. The frontend is untouched and must still work.
+- [x] Mark `status: done` only after all of the above pass.
 
 ### Manual Verification with MCP Tools
+
+Skipped (no Docker in the implementing session); tracked in [`features/pending.md`](../pending.md).
 
 - [ ] Dev instance, browser MCP: the Modes tab still shows the active mode, Switch mode works, and creating and deleting a schedule works.
 
@@ -127,4 +129,4 @@ New command, not admin (same level as `modes/list`):
 
 - No change to scheduling behaviour beyond which panel is read and written.
 - `entry_id` stays optional everywhere until Phase 8 makes the frontend send it.
-- One PR into `feature/multi-account`. Commit prefix `feat:`.
+- One PR into `feature/multi-account`. Commit prefixes: `refactor:` for Sub-Phase A, `feat:` for B (it adds `accounts/list`), `docs:` for C.
