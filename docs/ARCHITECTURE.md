@@ -169,10 +169,11 @@ be raised on request. `POST /integrations/v1/panel/alarm` rejects the other four
 This matches the official Abode Android app, whose manual-alarm screen only ever calls
 `triggerManualAlarm` with Panic / Silent Panic / Medical even though its `AlarmType` enum
 declares all seven. Turning on a non-triggerable switch raises `ServiceValidationError`
-before any request is made, and `entities/alarms` omits them from the action picker. A
-stored target naming one never loads: `ActionTarget.from_dict` rejects it and the record is
-dropped as corrupt, except during the one-time v1 import, which turns it into an event-only
-target and raises the unresolved-alarm repair issue. `ActionManager.async_audit_alarm_targets()`
+before any request is made, `entities/alarms` omits them, and the action editor offers
+only those three (plus Event only). A stored target naming one never loads:
+`ActionTarget.from_dict` rejects it and the record is dropped as corrupt, except during
+the one-time v1 import, which turns it into an event-only target and raises the
+unresolved-alarm repair issue. `ActionManager.async_audit_alarm_targets()`
 raises a repair issue at startup for a target whose account is gone or whose switch is
 missing or disabled.
 
@@ -494,7 +495,7 @@ Lit component `abode-configuration-panel`, registered as HA panel at `/abode_sec
 
 Three tabs:
 
-- **Actions** — one list across all accounts with enable/disable/edit/delete/test. Each row shows a **Triggers** chip per target (`<account title> · <alarm or Event only> · <modes>`; a target on an account that is not loaded reads `Unknown account`). With several accounts a panel filter (All + one button per account) keeps the actions with a target on the chosen account. Plus a form editor that multi-selects sensors and alarm entities
+- **Actions** — one list across all accounts with enable/disable/edit/delete/test. Each row shows a **Triggers** chip per target (`<account title> · <alarm or Event only> · <modes>`; a target on an account that is not loaded reads `Unknown account`). With several accounts a panel filter (All + one button per account) keeps the actions with a target on the chosen account. The action editor picks sensors first, each tagged with its `source`, then shows one `abode-target-card` per loaded account: a checkbox, an alarm choice (Panic, Silent panic, Medical, Event only) and the modes of that account's panel. A card shows the first stored target on its account; later targets on that account are listed under the card and targets on accounts that are not loaded are listed above the cards, all read-only and saved back unchanged in their stored order. Saving with no alarm on any target takes a second press.
 - **Modes** — one `abode-account-modes` section per loaded account: Standby / Home / Away with active indicator and that account's per-mode action counts, then that account's **Schedules section** (see below). With several accounts each section opens with a header (title, username for admins, panel entity, live mode); with one account there is no header.
 - **Cameras** — lists every camera entity in HA (`entities/cameras` WS endpoint). The integration is camera-source-agnostic — any camera is a valid notification deep-link target. Each card renders HA's native `<ha-camera-stream>` element (the same renderer the picture-entity Lovelace card uses with `camera_view: auto`), so auth, HLS/WebRTC fallback, and stream lifecycle are delegated to HA. Tapping a card dispatches `hass-more-info` for that entity, matching picture-entity's `tap_action: more-info`. Deep-link URL scheme: `?tab=cameras&camera=<entity_id>` — parsed at field-init time to mount directly on the target tab without a flash. On deep-link arrival the matching card scrolls/highlights *and* the component fires `hass-more-info` once so the user lands on the live-stream popup; closing the popup reveals the grid below. Notification blueprint sets `url`/`clickAction` to this path.
 

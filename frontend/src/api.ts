@@ -10,7 +10,6 @@ import type {
   AbodeMode,
   Mode,
   SensorsByCategory,
-  AlarmEntity,
   AbodeSchedule,
   ScheduleCreateInput,
   ScheduleUpdateInput,
@@ -87,16 +86,6 @@ export async function fetchSensors(hass: HomeAssistant): Promise<SensorsByCatego
     type: 'abode_security/entities/sensors',
   });
   return response.sensors;
-}
-
-/**
- * Fetch alarm entities.
- */
-export async function fetchAlarms(hass: HomeAssistant): Promise<AlarmEntity[]> {
-  const response = await hass.callWS<{ alarms: AlarmEntity[] }>({
-    type: 'abode_security/entities/alarms',
-  });
-  return response.alarms;
 }
 
 /**

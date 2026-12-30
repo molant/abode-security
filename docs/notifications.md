@@ -265,7 +265,7 @@ The blueprint inputs are:
 
 ## Notification-only actions
 
-The **Alarm to trigger** field in the action editor is optional. Pick **None (notification only)** to create an action that fires `abode_security.action_triggered` (with snapshot, area, etc.) but does not arm any switch. Useful for sensors that should notify without escalating, and for testing the notification path end-to-end without setting off the panel.
+Each panel card in the action editor has an alarm choice. Pick **Event only** on every checked panel to create an action that fires `abode_security.action_triggered` (with snapshot, area, etc.) but does not arm any switch. Useful for sensors that should notify without escalating, and for testing the notification path end-to-end without setting off the panel.
 
 In the event payload, `alarms_triggered` and `alarms_failed` are both empty lists for notification-only actions.
 
