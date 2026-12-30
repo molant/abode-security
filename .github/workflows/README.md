@@ -78,4 +78,4 @@ npm run build
 - Download artifacts from failed workflow
 - View Playwright report and videos
 - Run locally: `npm run test:e2e:ui`
-- Check docker-compose logs for HA/mock server issues
+- Check docker compose logs for HA/mock server issues

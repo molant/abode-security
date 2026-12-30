@@ -117,7 +117,7 @@ def reset_mock_server(mock_server_url: str):
     except requests.RequestException as e:
         pytest.skip(
             f"Mock server not running at {mock_server_url}. "
-            "Start with: docker-compose up mock-abode"
+            "Start with: docker compose up mock-abode"
         )
 
     yield
@@ -200,7 +200,7 @@ Tests in this directory use the mock Abode API server for realistic integration 
 
 **Start mock server first**:
 ```bash
-docker-compose up -d mock-abode
+docker compose up -d mock-abode
 ```
 
 **Run integration tests**:
@@ -210,7 +210,7 @@ pytest tests/integration/ -v
 
 **Run all tests (unit + integration)**:
 ```bash
-docker-compose up -d mock-abode
+docker compose up -d mock-abode
 pytest tests/ -v
 ```
 
@@ -289,7 +289,7 @@ async def test_login_invalid_credentials(mock_server_client):
 
 **Run it**:
 ```bash
-docker-compose up -d mock-abode
+docker compose up -d mock-abode
 pytest tests/integration/test_auth.py -v
 ```
 
@@ -375,7 +375,7 @@ async def test_panel_mode_change(mock_server_client, abode_with_mock_server):
 
 5. **Run and verify**:
 ```bash
-docker-compose up -d mock-abode
+docker compose up -d mock-abode
 pytest tests/test_config_flow.py -v
 ```
 

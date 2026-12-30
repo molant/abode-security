@@ -6,15 +6,15 @@ echo "Abode Security E2E Test Runner"
 echo "========================================="
 echo ""
 
-# Check if docker-compose is installed
-if ! command -v docker-compose &> /dev/null; then
-    echo "Error: docker-compose not found"
+# Check if docker compose is installed
+if ! docker compose version &> /dev/null; then
+    echo "Error: docker compose not found"
     exit 1
 fi
 
 # Start services
 echo "Starting services (HA + Mock Server)..."
-docker-compose up -d
+docker compose up -d
 
 # Wait for Home Assistant to be ready
 echo "Waiting for Home Assistant to start..."
@@ -25,7 +25,7 @@ while ! curl -f http://localhost:8123 > /dev/null 2>&1; do
     ELAPSED=$((ELAPSED + 2))
     if [ $ELAPSED -ge $MAX_WAIT ]; then
         echo "Error: Home Assistant failed to start within ${MAX_WAIT}s"
-        docker-compose logs homeassistant
+        docker compose logs homeassistant
         exit 1
     fi
     echo -n "."
@@ -54,7 +54,7 @@ TEST_EXIT_CODE=$?
 # Cleanup (optional - comment out to leave running for debugging)
 # echo ""
 # echo "Stopping services..."
-# docker-compose down
+# docker compose down
 
 echo ""
 if [ $TEST_EXIT_CODE -eq 0 ]; then
@@ -63,7 +63,7 @@ else
     echo "Tests failed (exit code: $TEST_EXIT_CODE)"
     echo ""
     echo "To debug:"
-    echo "  - View logs: docker-compose logs"
+    echo "  - View logs: docker compose logs"
     echo "  - Run UI mode: npm run test:e2e:ui"
     echo "  - View report: npm run test:e2e:report"
 fi
