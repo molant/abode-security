@@ -191,12 +191,8 @@ class SocketIO:
         # connect phase): closing mid-ws_connect cancels aiohttp's internal
         # resolve_host shield, surfacing CancelledError that escapes
         # connect()'s aiohttp.ClientError handler and tears down the task
-        # unexpectedly. During connect(), the natural error path is fast
-        # enough — _run's backoff respects _exit_event. If stop() races
-        # with the connect→connected transition and the flag is still
-        # False, we just skip the close and fall back to the 10s grace —
-        # slower but correct, and the dangerous cancellation is foreclosed
-        # because connect() has already returned.
+        # unexpectedly. During connect(), _step() closes the socket itself
+        # once connect() returns.
         ws = self._websocket
         if ws is not None and self._websocket_connected:
             try:
@@ -341,6 +337,11 @@ class SocketIO:
         except AbodeWebSocketError as exc:
             raise SocketIOException(ERRORS.SOCKETIO_ERROR, details=str(exc)) from exc
 
+        # stop() leaves a socket that is still connecting for us to close.
+        if not self._running:
+            await self._websocket.close()
+            return
+
         # Reset backoff here (matches today's `if isinstance(event,
         # events.Connected): intervals.reset()` inside the persist loop).
         intervals.reset()
@@ -354,9 +355,9 @@ class SocketIO:
         try:
             # _exit_event is consumed by the cookie-wait phase and cleared
             # before we reach this point.  Once inside receive(), cooperative
-            # exit is no longer available; shutdown is driven by task
-            # cancellation (stop() cancels after a 10s grace period) or by the
-            # server closing the WebSocket.
+            # exit is no longer available; shutdown is driven by stop() or the
+            # server closing the WebSocket, or by task cancellation (stop()
+            # cancels after a 10s grace period).
             async for _msg_type, text in self._websocket.receive():
                 await self._on_websocket_text(text)
         except AbodeWebSocketError:

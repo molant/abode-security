@@ -205,6 +205,44 @@ class TestSocketIOShutdown:
         ws.close.assert_not_awaited()
         assert s._task is None
 
+    async def test_stop_during_connect_exits_once_connected(self):
+        """stop() during connect() must not leave the task blocked in receive()."""
+        connecting = asyncio.Event()
+        finish_connect = asyncio.Event()
+        closed = asyncio.Event()
+
+        async def connect():
+            connecting.set()
+            await finish_connect.wait()
+
+        async def receive():
+            await closed.wait()
+            return
+            yield  # makes this an async generator
+
+        ws = Mock(spec=AbodeWebSocket)
+        ws.connect = connect
+        ws.receive = receive
+        ws.close = AsyncMock(side_effect=closed.set)
+
+        s = SocketIO(url="ws://example/socket.io/", cookie="seed")
+        events = []
+        s.on("connected", lambda: events.append("connected"))
+        s.on("stopped", lambda _arg: events.append("stopped"))
+
+        with patch.object(sio_module, "AbodeWebSocket", return_value=ws):
+            s.start()
+            await connecting.wait()
+            stopping = asyncio.create_task(s.stop())
+            await asyncio.sleep(0)
+            ws.close.assert_not_awaited()
+            finish_connect.set()
+            async with asyncio.timeout(1):
+                await stopping
+
+        ws.close.assert_awaited_once()
+        assert events == ["stopped"]
+
     async def test_stop_called_from_within_own_task_skips_self_await(self):
         """A callback dispatched from inside the SocketIO task may trigger
         stop() (e.g. via an HA reload cascade). Awaiting self._task from
