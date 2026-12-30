@@ -19,6 +19,7 @@ from .const import (
     LOGGER,
     TRIGGERABLE_ALARM_TYPES,
 )
+from .helpers import loaded_abode_entries, resolve_entry
 from .shared_runtime import DATA_SHARED
 
 if TYPE_CHECKING:
@@ -41,10 +42,18 @@ ATTR_TIMELINE_ID = "timeline_id"
 ATTR_ACTION_ID = "action_id"
 ATTR_SENSOR_ENTITY_ID = "sensor_entity_id"
 ATTR_MODE = "mode"
+ATTR_CONFIG_ENTRY_ID = "config_entry_id"
+
+# Account-scoped services take this; with one loaded account it may be omitted.
+CONFIG_ENTRY_ID_FIELD = {vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string}
 
 
 CHANGE_SETTING_SCHEMA = vol.Schema(
-    {vol.Required(ATTR_SETTING): cv.string, vol.Required(ATTR_VALUE): cv.string}
+    {
+        vol.Required(ATTR_SETTING): cv.string,
+        vol.Required(ATTR_VALUE): cv.string,
+        **CONFIG_ENTRY_ID_FIELD,
+    }
 )
 
 CAPTURE_IMAGE_SCHEMA = vol.Schema({ATTR_ENTITY_ID: cv.entity_ids})
@@ -61,17 +70,22 @@ TRIGGER_ALARM_SCHEMA = vol.Schema(
         # carry a trailing newline, and " panic\n" is a legitimate input.
         vol.Required(ATTR_ALARM_TYPE): vol.All(
             cv.string, vol.Strip, vol.Upper, vol.In(sorted(TRIGGERABLE_ALARM_TYPES))
-        )
+        ),
+        **CONFIG_ENTRY_ID_FIELD,
     }
 )
 
-ACKNOWLEDGE_ALARM_SCHEMA = vol.Schema({vol.Required(ATTR_TIMELINE_ID): cv.string})
+ACKNOWLEDGE_ALARM_SCHEMA = vol.Schema(
+    {vol.Required(ATTR_TIMELINE_ID): cv.string, **CONFIG_ENTRY_ID_FIELD}
+)
 
-DISMISS_ALARM_SCHEMA = vol.Schema({vol.Required(ATTR_TIMELINE_ID): cv.string})
+DISMISS_ALARM_SCHEMA = vol.Schema(
+    {vol.Required(ATTR_TIMELINE_ID): cv.string, **CONFIG_ENTRY_ID_FIELD}
+)
 
-ENABLE_TEST_MODE_SCHEMA = vol.Schema({})
+ENABLE_TEST_MODE_SCHEMA = vol.Schema({**CONFIG_ENTRY_ID_FIELD})
 
-DISABLE_TEST_MODE_SCHEMA = vol.Schema({})
+DISABLE_TEST_MODE_SCHEMA = vol.Schema({**CONFIG_ENTRY_ID_FIELD})
 
 FIRE_TEST_NOTIFICATION_SCHEMA = vol.Schema(
     {
@@ -103,10 +117,7 @@ def _create_service_handler(
     """
 
     async def handler(call: ServiceCall) -> None:
-        abode_system = _get_abode_system(call.hass)
-        if not abode_system:
-            LOGGER.error("Abode integration not configured")
-            return
+        abode_system = _get_abode_system(call.hass, call.data.get(ATTR_CONFIG_ENTRY_ID))
 
         try:
             obj = abode_system.abode if target == "abode" else abode_system
@@ -120,12 +131,22 @@ def _create_service_handler(
     return handler
 
 
-def _get_abode_system(hass: HomeAssistant) -> AbodeSystem | None:
-    """Get the AbodeSystem from the first available config entry."""
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        if entry.runtime_data:
-            return cast("AbodeSystem", entry.runtime_data)
-    return None
+def _get_abode_system(hass: HomeAssistant, entry_id: str | None) -> AbodeSystem:
+    """Return the AbodeSystem of the account a service call addresses.
+
+    No first-entry fallback: with several accounts, acting on one the caller
+    did not name is the bug this guards against.
+    """
+    entry = resolve_entry(hass, entry_id)
+    if entry is not None:
+        return cast("AbodeSystem", entry.runtime_data)
+    if entry_id is None and loaded_abode_entries(hass):
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="config_entry_required"
+        )
+    raise ServiceValidationError(
+        translation_domain=DOMAIN, translation_key="config_entry_not_loaded"
+    )
 
 
 async def _change_setting(call: ServiceCall) -> None:
@@ -133,10 +154,7 @@ async def _change_setting(call: ServiceCall) -> None:
     setting = call.data[ATTR_SETTING]
     value = call.data[ATTR_VALUE]
 
-    abode_system = _get_abode_system(call.hass)
-    if not abode_system:
-        LOGGER.error("Abode integration not configured")
-        return
+    abode_system = _get_abode_system(call.hass, call.data.get(ATTR_CONFIG_ENTRY_ID))
 
     try:
         await abode_system.abode.set_setting(setting, value)
@@ -144,25 +162,22 @@ async def _change_setting(call: ServiceCall) -> None:
         LOGGER.warning(ex)
 
 
+def _dispatch_to_entities(call: ServiceCall, signal_prefix: str) -> None:
+    """Send ``<signal_prefix><entity_id>`` for each requested entity of any account."""
+    requested = call.data[ATTR_ENTITY_ID]
+    for entry in loaded_abode_entries(call.hass):
+        abode_system = cast("AbodeSystem", entry.runtime_data)
+        for entity_id in abode_system.entity_ids:
+            if entity_id in requested:
+                async_dispatcher_send(call.hass, f"{signal_prefix}{entity_id}")
+
+
 async def _capture_image(call: ServiceCall) -> None:
     """Capture a new image.
 
     This is async so signals are sent from the event loop for thread safety.
     """
-    entity_ids = call.data[ATTR_ENTITY_ID]
-
-    abode_system = _get_abode_system(call.hass)
-    if not abode_system:
-        LOGGER.error("Abode integration not configured")
-        return
-
-    target_entities = [
-        entity_id for entity_id in abode_system.entity_ids if entity_id in entity_ids
-    ]
-
-    for entity_id in target_entities:
-        signal = f"abode_camera_capture_{entity_id}"
-        async_dispatcher_send(call.hass, signal)
+    _dispatch_to_entities(call, "abode_camera_capture_")
 
 
 async def _trigger_automation(call: ServiceCall) -> None:
@@ -170,20 +185,7 @@ async def _trigger_automation(call: ServiceCall) -> None:
 
     This is async so signals are sent from the event loop for thread safety.
     """
-    entity_ids = call.data[ATTR_ENTITY_ID]
-
-    abode_system = _get_abode_system(call.hass)
-    if not abode_system:
-        LOGGER.error("Abode integration not configured")
-        return
-
-    target_entities = [
-        entity_id for entity_id in abode_system.entity_ids if entity_id in entity_ids
-    ]
-
-    for entity_id in target_entities:
-        signal = f"abode_trigger_automation_{entity_id}"
-        async_dispatcher_send(call.hass, signal)
+    _dispatch_to_entities(call, "abode_trigger_automation_")
 
 
 def _debug_logging_enabled(hass: HomeAssistant) -> bool:
@@ -235,13 +237,11 @@ async def _trigger_alarm_handler(call: ServiceCall) -> None:
     # service raises a real alarm and contacts a monitoring service; a caller
     # that gets no error is entitled to believe it worked, and an automation
     # built on that assumption fails silently at the worst possible moment.
-    # ServiceValidationError for the two "your system isn't set up for this"
-    # cases (no stack trace in the log, matches AbodeManualAlarmSwitch), and
+    # ServiceValidationError for the "your system isn't set up for this" cases
+    # (no stack trace in the log, matches AbodeManualAlarmSwitch), and
     # HomeAssistantError below for a genuine runtime failure. Both subclass
     # HomeAssistantError, so callers can catch either.
-    abode_system = _get_abode_system(call.hass)
-    if not abode_system:
-        raise ServiceValidationError("Abode integration is not configured")
+    abode_system = _get_abode_system(call.hass, call.data.get(ATTR_CONFIG_ENTRY_ID))
 
     alarm = abode_system.abode.get_alarm()
     if alarm is None:

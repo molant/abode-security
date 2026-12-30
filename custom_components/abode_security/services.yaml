@@ -19,6 +19,11 @@ change_setting:
       example: "1"
       selector:
         text:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: abode_security
 
 trigger_automation:
   fields:
@@ -43,6 +48,11 @@ trigger_alarm:
             - PANIC
             - SILENT_PANIC
             - MEDICAL
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: abode_security
 
 acknowledge_alarm:
   fields:
@@ -51,6 +61,11 @@ acknowledge_alarm:
       example: "12345"
       selector:
         text:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: abode_security
 
 dismiss_alarm:
   fields:
@@ -59,10 +74,27 @@ dismiss_alarm:
       example: "12345"
       selector:
         text:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: abode_security
 
-enable_test_mode: {}
+enable_test_mode:
+  fields:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: abode_security
 
-disable_test_mode: {}
+disable_test_mode:
+  fields:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: abode_security
 
 fire_test_notification:
   fields:
