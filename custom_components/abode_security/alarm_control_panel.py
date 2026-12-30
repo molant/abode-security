@@ -27,8 +27,8 @@ async def async_setup_entry(
     data: AbodeSystem = entry.runtime_data
     alarm = data.abode.get_alarm()
     if alarm is None:
-        # Reachable on transient pre-load state or accounts without an alarm
-        # device. Skip the panel entity rather than constructing it with None.
+        # Defensive only: entry setup retries before forwarding platforms when
+        # there is no alarm. Skip rather than construct the entity with None.
         LOGGER.warning("No alarm device available; skipping alarm_control_panel entity")
         return
     async_add_entities([AbodeAlarm(data, alarm)])
