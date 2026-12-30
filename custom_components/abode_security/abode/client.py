@@ -1330,14 +1330,18 @@ class Client:
 
             self._rejected_paths.pop(key, None)
             if attempt:
-                if rejected_generation is not None:
-                    self._expired_generation = rejected_generation
-                elif response.is_empty:
+                if self._is_unexpectedly_empty(method, response):
                     self._empty_reply_cooldown = time.monotonic() + _LOGIN_COOLDOWN
+                elif rejected_generation is not None and 200 <= response.status < 400:
+                    self._expired_generation = rejected_generation
                 return response
             if not await self._session_expired(method, path, response):
                 return response
             await self._reauthenticate(response.auth_generation)
+
+    @staticmethod
+    def _is_unexpectedly_empty(method, response):
+        return method != "head" and response.status == 200 and response.is_empty
 
     async def _session_expired(self, method, path, response):
         """Tell an expired session from an endpoint that replies with no body.
@@ -1346,7 +1350,7 @@ class Client:
         may do so on success, and replaying those would run them twice, so
         only a panel read that also fails counts as proof of expiry.
         """
-        if method == "head" or response.status != 200 or not response.is_empty:
+        if not self._is_unexpectedly_empty(method, response):
             return False
         if self._empty_reply_cooldown > time.monotonic():
             return False

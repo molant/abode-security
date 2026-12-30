@@ -557,3 +557,28 @@ async def test_healthy_probe_is_final_despite_another_recovery():
     assert [item for item in seen if item[1] == "/apply"] == [
         ("post", "/apply", "old-token")
     ]
+
+
+@pytest.mark.parametrize(
+    ("method", "retry", "proves_expiry", "starts_cooldown"),
+    [
+        ("get", lambda: _Response(200), True, False),
+        ("get", lambda: _Response(403), False, False),
+        ("get", lambda: _Response(500), False, False),
+        ("get", _EmptyResponse, False, True),
+        ("head", _EmptyResponse, True, False),
+    ],
+)
+async def test_only_a_successful_retry_proves_the_old_login_expired(
+    method, retry, proves_expiry, starts_cooldown
+):
+    client = _client()
+    _requests(
+        client,
+        lambda _m, _p, token: _Response(401) if token == "old-token" else retry(),
+    )
+
+    await client.send_request(method, "/two", raise_on_error=False)
+
+    assert (client._expired_generation == 0) is proves_expiry
+    assert (client._empty_reply_cooldown > 0) is starts_cooldown
