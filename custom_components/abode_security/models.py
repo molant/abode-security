@@ -208,6 +208,17 @@ class AbodeSystem:
         )
 
     @property
+    def panel_mac(self) -> str:
+        """Return the panel MAC that prefixes this account's ids.
+
+        No fallback id: `area_1` and the username repeat across accounts.
+        """
+        alarm = self.abode.get_alarm()
+        if alarm is None:
+            raise RuntimeError("Abode alarm not loaded; panel MAC unknown")
+        return cast(str, alarm.uuid)
+
+    @property
     def cms_cache_args(self) -> dict[str, Any]:
         """Return the cache arguments for a CMS settings read.
 

@@ -45,6 +45,10 @@ class AbodeAlarm(AbodeDevice, AlarmControlPanelEntity):
     )
     _device: Alarm
 
+    def _device_identifier(self) -> str:
+        """Share the panel device with the alarm-attached switches."""
+        return self._data.panel_mac
+
     @handle_abode_errors("disarm alarm")
     async def async_alarm_disarm(self, code: str | None = None) -> None:
         """Send disarm command."""

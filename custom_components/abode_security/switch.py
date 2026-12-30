@@ -287,7 +287,7 @@ class AbodeManualAlarmSwitch(AbodeAlarmAttachedEntity, SwitchEntity):
         # Manual alarm state comes from timeline events, not polling.
         # Override even when integration polling is enabled.
         self._attr_should_poll = False
-        self._attr_unique_id = f"{alarm.id}-manual-alarm-{alarm_type.lower()}"
+        self._attr_unique_id = f"{data.panel_mac}-manual-alarm-{alarm_type.lower()}"
         self._attr_name = self.ALARM_NAMES.get(
             alarm_type, alarm_type.replace("_", " ").title()
         )
@@ -768,7 +768,7 @@ class AbodeCMSSettingSwitch(AbodeAlarmAttachedEntity, SwitchEntity):
         # unique_id must stay stable across the issue #7 refactor — explicit
         # suffix overrides the default getter-derived form.
         suffix = unique_id_suffix or getter_name.lower().replace("_", "-")
-        self._attr_unique_id = f"{alarm.id}-{suffix}"
+        self._attr_unique_id = f"{data.panel_mac}-{suffix}"
         self._attr_available = True
         self._attr_should_poll = False
         self._initial_sync_done = False
