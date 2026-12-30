@@ -1,5 +1,5 @@
 ---
-status: pending
+status: done
 ---
 
 # Phase 8: Frontend
@@ -131,11 +131,11 @@ custom_components/abode_security/www/abode-security-panel.js  # update (ALREADY 
 
 ### Build Verification (required before marking phase complete)
 
-- [ ] `cd frontend && npm test`, then lint, format check (Prettier 3.8.x), typecheck and build, all clean.
-- [ ] `npm run build` and commit `custom_components/abode_security/www/abode-security-panel.js`; `git diff --exit-code custom_components/abode_security/www/` is clean afterwards.
-- [ ] `./scripts/check.sh`: zero errors. Read the whole output.
-- [ ] `uv run pytest -m integration`: no new failures compared with the baseline.
-- [ ] Mark `status: done` only after all of the above pass.
+- [x] `cd frontend && npm test`, then lint, format check (Prettier 3.8.x), typecheck and build, all clean.
+- [x] `npm run build` and commit `custom_components/abode_security/www/abode-security-panel.js`; `git diff --exit-code custom_components/abode_security/www/` is clean afterwards.
+- [x] `./scripts/check.sh`: zero errors. Read the whole output.
+- [x] `uv run pytest -m integration`: no new failures compared with the baseline.
+- [x] Mark `status: done` only after all of the above pass.
 
 ### Manual Verification with MCP Tools
 
