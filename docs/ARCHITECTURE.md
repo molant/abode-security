@@ -104,6 +104,24 @@ The `abode/` directory is a vendored fork of `jaraco.abode`. Fork lineage, inten
 
 Standard HA platform modules (`alarm_control_panel.py`, `sensor.py`, `binary_sensor.py`, `switch.py`, `lock.py`, `cover.py`, `light.py`, `camera.py`). `entity.py` hosts base classes (`AbodeEntity`, `AbodeDevice`). `models.py` defines `AbodeSystem` (the per-account runtime, see below) and event-filter helpers.
 
+#### Unique ids and device identifiers
+
+Every id that would otherwise repeat across accounts is prefixed with `AbodeSystem.panel_mac`, the panel's `Alarm.uuid` (MAC without colons, lower-case). It has no fallback: it raises `RuntimeError` when there is no alarm, and `async_setup_entry` raises `ConfigEntryNotReady` before that can happen.
+
+| Entity / device | unique_id | Device identifier `(DOMAIN, …)` |
+|---|---|---|
+| Alarm panel (`AbodeAlarm`) | `alarm.uuid` | `panel_mac` |
+| Device entities (`AbodeDevice`) | `device.uuid` | `<panel_mac>-<device.id>` |
+| Device sensors (`AbodeSensor`) | `<device.uuid>-<key>` | as device entities |
+| Manual-alarm switches | `<panel_mac>-manual-alarm-<type lower-case>` | `panel_mac` |
+| CMS and test-mode switches | `<panel_mac>-<suffix>` | `panel_mac` |
+| Automation switches | `<panel_mac>-automation-<automation.id>` | none |
+| Connection-status sensor | `<login uuid or username>-connection-status` | `<panel_mac>-system` |
+
+Code that finds a manual-alarm switch (`helpers.alarm_switch_entity_id`, `alarm_type_from_unique_id`) matches the `-manual-alarm-<type>` suffix, never the prefix.
+
+`registry_migration.async_migrate_registry` renames older ids in place, so entity_ids, names, areas and history survive. On entities it rewrites switch unique_ids starting `area_<n>-` and switches whose unique_id is one of the account's automation ids. On devices it rewrites `area_<n>` to `panel_mac`, `abode_system` to `<panel_mac>-system`, and any other id of this domain not yet prefixed to `<panel_mac>-<id>`. It runs on every setup, after login and before `async_forward_entry_setups`; run after, the platforms would register the new ids next to the old entries. It is idempotent, and a rename whose target already exists is logged and skipped. The connection sensor's own legacy ids are migrated in `sensor.py`.
+
 ### Shared and per-account runtime (`shared_runtime.py`)
 
 Runtime state is split in two:
@@ -620,6 +638,7 @@ abode-security/
 │   ├── config_flow.py / config_store.py
 │   ├── action_manager.py / action_trigger.py
 │   ├── shared_runtime.py        # SharedRuntime, reference counting, migrations marker
+│   ├── registry_migration.py    # In-place unique_id / device identifier rename
 │   ├── websocket_api.py
 │   ├── diagnostics.py
 │   ├── www/                     # Built panel artifacts

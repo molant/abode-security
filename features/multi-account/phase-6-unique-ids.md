@@ -1,5 +1,5 @@
 ---
-status: pending
+status: done
 ---
 
 # Phase 6: Unique ids
@@ -119,16 +119,18 @@ async def async_migrate_registry(
 
 ### Sub-Phase C: Docs
 
-- [ ] `docs/ARCHITECTURE.md`: a table of unique_id and device identifier formats (the "Current id formats" table above, with the new formats), and the registry migration and its ordering before `async_forward_entry_setups`.
+- [x] `docs/ARCHITECTURE.md`: a table of unique_id and device identifier formats (the "Current id formats" table above, with the new formats), and the registry migration and its ordering before `async_forward_entry_setups`.
 
 ### Build Verification (required before marking phase complete)
 
-- [ ] `./scripts/check.sh`: zero errors. Read the whole output.
-- [ ] `uv run pytest -m integration`: no new failures compared with the baseline.
-- [ ] `cd frontend && npm test` passes.
-- [ ] Mark `status: done` only after all of the above pass.
+- [x] `./scripts/check.sh`: zero errors. Read the whole output.
+- [x] `uv run pytest -m integration`: no new failures compared with the baseline.
+- [x] `cd frontend && npm test` passes.
+- [x] Mark `status: done` only after all of the above pass.
 
 ### Manual Verification with MCP Tools
+
+Skipped: no Docker in this environment. Tracked in `features/pending.md`.
 
 - [ ] Dev instance started on `main` first (so the registry holds the old formats), then on this branch. In Settings → Entities, every Abode entity keeps its entity_id and none shows "This entity is no longer being provided". The HA log has no `already exists` / duplicate unique_id lines.
 
