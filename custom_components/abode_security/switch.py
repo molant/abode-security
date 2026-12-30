@@ -122,10 +122,9 @@ async def async_setup_entry(
         for automation in await data.abode.get_automations()
     )
 
-    # Add manual alarm switches. `get_alarm()` returns `Alarm | None`; the
-    # None branch is reachable when the panel is still initializing or the
-    # account has no alarm device — skip the alarm-attached switches in that
-    # case rather than constructing them with None and crashing on access.
+    # Add manual alarm switches. `get_alarm()` returns `Alarm | None`. Entry
+    # setup retries before forwarding platforms when it is None, so this guard
+    # is defensive only.
     alarm = data.abode.get_alarm()
     if alarm is not None:
         entities.extend(

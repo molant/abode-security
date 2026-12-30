@@ -33,6 +33,7 @@ from .const import (
     STORAGE_VERSION_SCHEDULES,
 )
 from .helpers import setup_options
+from .registry_migration import async_migrate_registry
 from .services import setup_services
 from .shared_runtime import (
     DATA_SHARED,
@@ -265,7 +266,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     shared = await async_acquire_shared(hass, entry)
     forwarding_started = False
     try:
+        if abode_client.get_alarm() is None:
+            # Every per-panel id is keyed by the panel MAC; with no panel
+            # there is nothing safe to register under.
+            raise ConfigEntryNotReady("Abode returned no alarm panel")
         await _async_build_schedule_stack(hass, entry, abode_system, shared)
+        # Before the platforms: they would register the new ids next to the
+        # old entries instead of taking them over.
+        await async_migrate_registry(
+            hass,
+            entry,
+            abode_system.panel_mac,
+            {a.id for a in await abode_client.get_automations()},
+        )
         forwarding_started = True
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         await _async_finish_entry_setup(hass, entry, shared)
