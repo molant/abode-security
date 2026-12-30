@@ -49,34 +49,34 @@ docs/ARCHITECTURE.md             # update (ALREADY EXISTS): services section, sc
 
 ### Baseline Test Verification (before starting implementation)
 
-- [ ] `./scripts/check.sh` passes. Read the whole output.
+- [x] `./scripts/check.sh` passes. Read the whole output.
 - [ ] `uv run pytest -m integration` with the mock server running. Note the baseline.
-- [ ] `cd frontend && npm test` passes.
+- [x] `cd frontend && npm test` passes.
 
 ### Sub-Phase A: Service routing
 
 > Don't keep a "first entry" fallback anywhere. With two loaded accounts and no `config_entry_id`, the call fails. Picking one silently is the bug.
 
-- [ ] `ATTR_CONFIG_ENTRY_ID = "config_entry_id"`. Add `vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string` to the schema of every account-scoped service listed in the README's **Requirements → Services**.
-- [ ] Replace `_get_abode_system(hass)` with `_get_abode_system(hass, entry_id: str | None) -> AbodeSystem`. It raises `ServiceValidationError(translation_domain=DOMAIN, translation_key=...)`:
+- [x] `ATTR_CONFIG_ENTRY_ID = "config_entry_id"`. Add `vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string` to the schema of every account-scoped service listed in the README's **Requirements → Services**.
+- [x] Replace `_get_abode_system(hass)` with `_get_abode_system(hass, entry_id: str | None) -> AbodeSystem`. It raises `ServiceValidationError(translation_domain=DOMAIN, translation_key=...)`:
   - `config_entry_not_loaded` when an id is given and `resolve_entry` returns `None`
   - `config_entry_required` when no id is given and more than one `abode_security` entry is loaded
   - `config_entry_not_loaded` when no id is given and none is loaded (replacing today's log-and-return)
-- [ ] `_change_setting`, `_trigger_alarm_handler` and the `_create_service_handler` handler pass `call.data.get(ATTR_CONFIG_ENTRY_ID)`. Their "not configured" log-and-return (and `_trigger_alarm_handler`'s "Abode integration is not configured" error) are replaced by the errors above: a service call that does nothing should say so.
-- [ ] `_capture_image` and `_trigger_automation` stop calling `_get_abode_system`. They loop over every loaded `abode_security` entry and dispatch the signal for each requested `entity_id` found in that entry's `runtime_data.entity_ids`. No new field.
-- [ ] `services.yaml`: each account-scoped service gets `config_entry_id` with `selector: config_entry: integration: abode_security`, `required: false`. Add the field's name and description strings, and the two exception messages, to `strings.json` and `translations/en.json`.
+- [x] `_change_setting`, `_trigger_alarm_handler` and the `_create_service_handler` handler pass `call.data.get(ATTR_CONFIG_ENTRY_ID)`. Their "not configured" log-and-return (and `_trigger_alarm_handler`'s "Abode integration is not configured" error) are replaced by the errors above: a service call that does nothing should say so.
+- [x] `_capture_image` and `_trigger_automation` stop calling `_get_abode_system`. They loop over every loaded `abode_security` entry and dispatch the signal for each requested `entity_id` found in that entry's `runtime_data.entity_ids`. No new field.
+- [x] `services.yaml`: each account-scoped service gets `config_entry_id` with `selector: config_entry: integration: abode_security`, `required: false`. Add the field's name and description strings, and the two exception messages, to `strings.json` and `translations/en.json`.
 
 #### Tests (`tests/test_services_multi_account.py`)
 
 Don't build these entries with the `mock_abode` fixture. It patches the one `Client` class, so every entry would share one mock and "A's client not called" could never fail. Instead, for each entry: `MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, title=...)`, `add_to_hass`, and `entry.runtime_data = Mock(abode=<its own Mock with AsyncMock methods>, entity_ids=set(...))`. Register the services with `setup_services(hass)` and call them through `hass.services.async_call(..., blocking=True)`.
 
-- [ ] Two loaded entries, `trigger_alarm` with `config_entry_id=B` → B's client `trigger_alarm` is called and A's is not (separate `AsyncMock` per entry).
-- [ ] Two loaded entries, `trigger_alarm` without the field → `ServiceValidationError` with `translation_key == "config_entry_required"`, and neither client called.
-- [ ] One loaded entry, without the field → that entry's client called (backward compatible).
-- [ ] Unknown id → `config_entry_not_loaded`.
-- [ ] No loaded entry, field omitted → `config_entry_not_loaded` (today the call logs and returns).
-- [ ] Parametrize the "two entries, field omitted" case over every account-scoped service, so a service left on the old lookup fails the test.
-- [ ] Two loaded entries, `capture_image` with an entity_id that belongs to B → the `abode_camera_capture_<entity_id>` signal is sent (patch `async_dispatcher_send`) and no error is raised. On the first-entry lookup the entity is filtered out and nothing is sent.
+- [x] Two loaded entries, `trigger_alarm` with `config_entry_id=B` → B's client `trigger_alarm` is called and A's is not (separate `AsyncMock` per entry).
+- [x] Two loaded entries, `trigger_alarm` without the field → `ServiceValidationError` with `translation_key == "config_entry_required"`, and neither client called.
+- [x] One loaded entry, without the field → that entry's client called (backward compatible).
+- [x] Unknown id → `config_entry_not_loaded`.
+- [x] No loaded entry, field omitted → `config_entry_not_loaded` (today the call logs and returns).
+- [x] Parametrize the "two entries, field omitted" case over every account-scoped service, so a service left on the old lookup fails the test.
+- [x] Two loaded entries, `capture_image` with an entity_id that belongs to B → the `abode_camera_capture_<entity_id>` signal is sent (patch `async_dispatcher_send`) and no error is raised. On the first-entry lookup the entity is filtered out and nothing is sent.
 
 ### Sub-Phase B: Schedule event fields
 
