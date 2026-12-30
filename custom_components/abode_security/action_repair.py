@@ -13,9 +13,11 @@ from homeassistant.helpers import issue_registry as ir
 
 from .const import (
     DOMAIN,
+    MAX_TARGETS,
     REPAIR_ISSUE_ACTION_ALARM_FAILED,
     REPAIR_ISSUE_MIGRATION_ALARM_UNRESOLVED,
     REPAIR_ISSUE_MIGRATION_RECORDS_DROPPED,
+    REPAIR_ISSUE_MIGRATION_TARGETS_TRUNCATED,
     REPAIR_ISSUE_UNTRIGGERABLE_ALARM,
 )
 
@@ -102,6 +104,24 @@ def async_raise_migration_unresolved_issue(
         severity=ir.IssueSeverity.WARNING,
         translation_key=REPAIR_ISSUE_MIGRATION_ALARM_UNRESOLVED,
         translation_placeholders={"actions": ", ".join(action_names)},
+    )
+
+
+def async_raise_migration_truncated_issue(
+    hass: HomeAssistant, action_names: list[str]
+) -> None:
+    """Name the imported actions cut down to MAX_TARGETS. One-shot, as above."""
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        REPAIR_ISSUE_MIGRATION_TARGETS_TRUNCATED,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=REPAIR_ISSUE_MIGRATION_TARGETS_TRUNCATED,
+        translation_placeholders={
+            "actions": ", ".join(action_names),
+            "max": str(MAX_TARGETS),
+        },
     )
 
 

@@ -25,6 +25,7 @@ from .common import register_alarm_switch
 PANIC_SWITCH = "switch.abode_alarm_panic_alarm"
 ISSUE_UNRESOLVED = "action_migration_alarm_unresolved"
 ISSUE_DROPPED = "action_migration_records_dropped"
+ISSUE_TRUNCATED = "action_migration_targets_truncated"
 
 
 def _v1_record(
@@ -85,7 +86,7 @@ class TestConvertV1Records:
             }
         }
 
-        actions, unresolved, _ = convert_v1_records(hass, raw, "default-entry")
+        actions, unresolved, _, _ = convert_v1_records(hass, raw, "default-entry")
 
         assert unresolved == []
         assert [a.targets for a in actions] == [
@@ -101,7 +102,7 @@ class TestConvertV1Records:
             }
         }
 
-        actions, unresolved, _ = convert_v1_records(hass, raw, "default-entry")
+        actions, unresolved, _, _ = convert_v1_records(hass, raw, "default-entry")
 
         assert unresolved == []
         assert actions[0].targets == [
@@ -120,7 +121,7 @@ class TestConvertV1Records:
             }
         }
 
-        actions, unresolved, _ = convert_v1_records(hass, raw, "default-entry")
+        actions, unresolved, _, _ = convert_v1_records(hass, raw, "default-entry")
 
         assert unresolved == ["Gone"]
         assert actions[0].targets == [ActionTarget("default-entry", None, ["away"])]
@@ -137,7 +138,7 @@ class TestConvertV1Records:
             }
         }
 
-        actions, unresolved, _ = convert_v1_records(hass, raw, "default-entry")
+        actions, unresolved, _, _ = convert_v1_records(hass, raw, "default-entry")
 
         assert unresolved == ["Mixed"]
         assert actions[0].targets == [ActionTarget("entry-a", "PANIC", ["away"])]
@@ -157,15 +158,16 @@ class TestConvertV1Records:
             }
         }
 
-        actions, unresolved, _ = convert_v1_records(hass, raw, "x")
+        actions, unresolved, truncated, _ = convert_v1_records(hass, raw, "x")
 
         assert len(actions[0].targets) == MAX_TARGETS
-        assert unresolved == ["Many"]
+        assert truncated == ["Many"]
+        assert unresolved == []
 
     async def test_run_history_fields_are_carried_over(self, hass) -> None:
         record = _v1_record("h1", modes=["away"], alarm_entity_ids=[PANIC_SWITCH])
 
-        actions, _, _ = convert_v1_records(hass, {"actions": {"h1": record}}, "x")
+        actions, _, _, _ = convert_v1_records(hass, {"actions": {"h1": record}}, "x")
 
         action = actions[0]
         assert action.id == "h1"
@@ -181,7 +183,7 @@ class TestConvertV1Records:
         bad = _v1_record("bad", modes=["bogus"], alarm_entity_ids=[])
         good = _v1_record("good", modes=["home"], alarm_entity_ids=[])
 
-        actions, _, dropped = convert_v1_records(
+        actions, _, _, dropped = convert_v1_records(
             hass, {"actions": {"bad": bad, "good": good}}, "x"
         )
 
@@ -234,6 +236,34 @@ class TestLegacyImport:
         assert issue.severity is ir.IssueSeverity.WARNING
         assert not issue.is_fixable
         assert "Gone" in issue.translation_placeholders["actions"]
+
+    async def test_cut_targets_raise_their_own_issue_not_the_unresolved_one(
+        self, hass, hass_storage
+    ) -> None:
+        """Every alarm resolved, so "not a registered switch" would be wrong."""
+        switches = []
+        for index in range(MAX_TARGETS + 1):
+            entry = MockConfigEntry(domain=DOMAIN, entry_id=f"many-{index}")
+            entry.add_to_hass(hass)
+            switches.append(register_alarm_switch(hass, entry, "PANIC"))
+        _seed_legacy(
+            hass_storage,
+            _v1_record("m1", name="Many", modes=["away"], alarm_entity_ids=switches),
+        )
+
+        manager = ActionManager(hass)
+        await manager.async_setup(await _migrations(hass), "entry-a")
+
+        issues = ir.async_get(hass)
+        assert issues.async_get_issue(DOMAIN, ISSUE_UNRESOLVED) is None
+        issue = issues.async_get_issue(DOMAIN, ISSUE_TRUNCATED)
+        assert issue is not None
+        assert issue.severity is ir.IssueSeverity.WARNING
+        assert not issue.is_fixable
+        assert issue.translation_placeholders == {
+            "actions": "Many",
+            "max": str(MAX_TARGETS),
+        }
 
     async def test_second_setup_does_not_read_the_legacy_file(
         self, hass, hass_storage

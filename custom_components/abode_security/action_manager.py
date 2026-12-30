@@ -15,6 +15,7 @@ from .action_repair import (
     async_clear_alarm_failed_issue,
     async_clear_untriggerable_alarm_issue,
     async_raise_migration_dropped_issue,
+    async_raise_migration_truncated_issue,
     async_raise_migration_unresolved_issue,
     async_raise_untriggerable_alarm_issue,
 )
@@ -436,17 +437,17 @@ class ActionManager:
             legacy = await async_load_legacy(self._hass)
             if legacy is None:
                 return
-            actions, unresolved, dropped = convert_v1_records(
-                self._hass, legacy, entry_id
-            )
-            await self._store.async_replace_all(actions)
+            result = convert_v1_records(self._hass, legacy, entry_id)
+            await self._store.async_replace_all(result.actions)
             await migrations.async_mark_done(MIGRATION_ACTIONS)
-        _LOGGER.info("Imported %d legacy action(s) into targets", len(actions))
+        _LOGGER.info("Imported %d legacy action(s) into targets", len(result.actions))
         # Raised only once the import is saved and marked, since it never re-runs.
-        if dropped is not None:
-            async_raise_migration_dropped_issue(self._hass, dropped)
-        if unresolved:
-            async_raise_migration_unresolved_issue(self._hass, unresolved)
+        if result.dropped is not None:
+            async_raise_migration_dropped_issue(self._hass, result.dropped)
+        if result.unresolved:
+            async_raise_migration_unresolved_issue(self._hass, result.unresolved)
+        if result.truncated:
+            async_raise_migration_truncated_issue(self._hass, result.truncated)
 
     def set_trigger_coordinator(
         self, coordinator: ActionTriggerCoordinator | None

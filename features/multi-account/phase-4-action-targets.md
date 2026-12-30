@@ -106,14 +106,18 @@ docs/ARCHITECTURE.md             # update (ALREADY EXISTS): action model section
 
 ```python
 # action_migration.py
+class V1Conversion(NamedTuple):
+    actions: list[AbodeAction]
+    unresolved: list[str]   # names of actions with an alarm that could not be resolved
+    truncated: list[str]    # names of actions cut down to MAX_TARGETS
+    dropped: str | None     # records failing v1 validation; "all" for an unreadable file
+
 def convert_v1_records(
     hass: HomeAssistant, raw: dict[str, Any], default_entry_id: str
-) -> tuple[list[AbodeAction], list[str], str | None]:
-    """Return converted actions, the names of actions whose alarm could not be resolved,
-    and the dropped-record count ("all" for an unreadable file, None for none)."""
+) -> V1Conversion: ...
 ```
 
-- [x] Parse each v1 record with the v1 rules: move today's `modes` / `alarm_entity_ids` validation from `AbodeAction.from_dict` into this module unchanged. Records that fail v1 validation are skipped and counted, as the v1 loader does today, and reported by a one-shot `action_migration_records_dropped` issue (error, not fixable, placeholder `count`) rather than `corrupt_action_records`, which the next clean v2 load would clear. A legacy file without the `{"actions": {...}}` shape imports nothing and raises that issue with `count: "all"`. `convert_v1_records` returns that count as a third item so `async_setup` raises both migration issues itself, after the v2 save and the marker. A converted action over `MAX_TARGETS` keeps the first `MAX_TARGETS` targets and its name goes in the unresolved list. Both migration issues are one-shot (the import never re-runs), and their text says to ignore them once fixed.
+- [x] Parse each v1 record with the v1 rules: move today's `modes` / `alarm_entity_ids` validation from `AbodeAction.from_dict` into this module unchanged. Records that fail v1 validation are skipped and counted, as the v1 loader does today, and reported by a one-shot `action_migration_records_dropped` issue (error, not fixable, placeholder `count`) rather than `corrupt_action_records`, which the next clean v2 load would clear. A legacy file without the `{"actions": {...}}` shape imports nothing and raises that issue with `count: "all"`. `convert_v1_records` returns that count so `async_setup` raises the migration issues itself, after the v2 save and the marker. A converted action over `MAX_TARGETS` keeps the first `MAX_TARGETS` targets and its name goes in `truncated`, reported by its own `action_migration_targets_truncated` issue (warning, not fixable, placeholders `actions`, `max`; added in Sub-Phase C) since the unresolved issue's reason would be wrong for it. The migration issues are one-shot (the import never re-runs), and their text says to ignore them once fixed.
 - [x] For each v1 action: every `alarm_entity_id` is looked up in the entity registry. `config_entry_id` = the registry entry's `config_entry_id`, `alarm_type` = `manual_alarm_type_for_entity` (Sub-Phase A removed that helper as unused; this sub-phase brings it back to `helpers.py`), `modes` = the v1 `modes`. Deduplicate on `(config_entry_id, alarm_type)`.
 - [x] An `alarm_entity_id` that does not resolve (missing, not ours, untriggerable type) is left out and the action's name goes in the second return value.
 - [x] A v1 action whose converted target list is empty becomes one target `{config_entry_id: default_entry_id, alarm_type: None, modes: v1 modes}`. That is exactly what a notification-only v1 action was, and the fallback for one whose alarms were all unresolvable.
@@ -136,32 +140,34 @@ class TargetResult:
     panel_entity_id: str | None
     mode: str | None            # the panel's mode at evaluation time, None if no panel
     outcome: str                # "armed" | "failed" | "event_only" | "skipped"
-    alarm_entity_id: str | None
-    failure: str | None
+    # The switch and failure reason are reported through alarms_triggered /
+    # alarms_failed / alarm_failures, so a TargetResult does not repeat them.
 
 def matching_targets(hass: HomeAssistant, action: AbodeAction) -> list[tuple[ActionTarget, str]]:
     """Targets whose panel is currently in one of their modes, paired with that mode, in stored order."""
 ```
 
-- [ ] `matching_targets` reads each target's panel with `find_abode_alarm_panel(hass, target.config_entry_id)` and maps it through `STATE_TO_MODE`. A target whose panel is missing or in an unmapped state never matches.
-- [ ] `_process_sensor_activation`: replace the global `_get_current_mode` gate with `async_get_for_sensor` + `matching_targets`. An action with no matching target is skipped with a debug log (as "no alarm panel found" is today). Delete `_get_current_mode`.
-- [ ] With `_get_current_mode` gone, `find_abode_alarm_panel` has no caller without an id. Make `entry_id: str` required and delete the `entry_id=None` branch together with its `alarm_control_panel.abode*` prefix fallback and the docstring text about it. `grep -rn "find_abode_alarm_panel(hass)\|find_abode_alarm_panel(self._hass)" custom_components/` returns nothing.
-- [ ] `_delayed_execute`: after the delay, re-read the action (as today) and recompute `matching_targets`. Execute only the targets that still match; if none do, skip as today's mode re-check does.
-- [ ] `_execute_action(action, context, matched)`: for each matched target with an `alarm_type`, resolve `alarm_switch_entity_id` and call the existing `async_arm_alarm`. An unresolvable switch is a failure with reason `"switch_not_found"`, recorded in `alarms_failed` and `alarm_failures` under the target label `f"{config_entry_id}:{alarm_type}"` (there is no entity_id). Targets with `alarm_type=None` get outcome `event_only`. Every target that did not match gets outcome `skipped`, with its panel's current mode.
-- [ ] Overall `alarm_outcome` = `_alarm_outcome(triggered, failed)` over the alarm-bearing matched targets, unchanged in meaning. `alarms_triggered` / `alarms_failed` stay lists and `alarm_failures` stays a dict keyed like `alarms_failed`.
-- [ ] Payload: add `targets: [{config_entry_id, panel_entity_id, mode, alarm_type, outcome}]` for **every** target, skipped ones included, in stored order. Top-level `mode` = the mode of the first matched target. `severity = _severity(triggered, failed, sev_mode)`, where `sev_mode` is `"away"` if any matched target's mode is `"away"`, else the top-level `mode`.
-- [ ] `actions/test` fires every target that has an `alarm_type`, regardless of mode, as it fires every alarm today. Its result keeps the current shape.
-- [ ] `async_fire_test_notification(action_id, sensor_entity_id, mode)` arms nothing (as today). The payload's `targets` lists every target with `outcome: "event_only"` and `mode` set to the service's `mode`.
+- [x] `matching_targets` reads each target's panel with `find_abode_alarm_panel(hass, target.config_entry_id)` and maps it through `STATE_TO_MODE`. A target whose panel is missing or in an unmapped state never matches.
+- [x] `_process_sensor_activation`: replace the global `_get_current_mode` gate with `async_get_for_sensor` + `matching_targets`. An action with no matching target is skipped with a debug log (as "no alarm panel found" is today). Delete `_get_current_mode`.
+- [x] With `_get_current_mode` gone, `find_abode_alarm_panel` has no caller without an id. Make `entry_id: str` required and delete the `entry_id=None` branch together with its `alarm_control_panel.abode*` prefix fallback and the docstring text about it. `grep -rn "find_abode_alarm_panel(hass)\|find_abode_alarm_panel(self._hass)" custom_components/` returns nothing. (`test_helpers.py::test_without_entry_keeps_prefix_fallback` tested the removed branch and goes with it.)
+- [x] `_delayed_execute`: after the delay, re-read the action (as today) and recompute `matching_targets`. Execute only the targets that still match; if none do, skip as today's mode re-check does.
+- [x] `_execute_action(action, context, matched)`: for each matched target with an `alarm_type`, resolve `alarm_switch_entity_id` and call the existing `async_arm_alarm`. An unresolvable switch is a failure with reason `"switch_not_found"`, recorded in `alarms_failed` and `alarm_failures` under the target label `f"{config_entry_id}:{alarm_type}"` (there is no entity_id). Targets with `alarm_type=None` get outcome `event_only`. Every target that did not match gets outcome `skipped`, with its panel's current mode.
+- [x] Overall `alarm_outcome` = `_alarm_outcome(triggered, failed)` over the alarm-bearing matched targets, unchanged in meaning. `alarms_triggered` / `alarms_failed` stay lists and `alarm_failures` stays a dict keyed like `alarms_failed`.
+- [x] Payload: add `targets: [{config_entry_id, panel_entity_id, mode, alarm_type, outcome}]` for **every** target, skipped ones included, in stored order. Top-level `mode` = the mode of the first matched target. `severity = _severity(triggered, failed, sev_mode)`, where `sev_mode` is `"away"` if any matched target's mode is `"away"`, else the top-level `mode`. A camera snapshot is taken when any matched target's mode is `home` or `away` (it used to follow the single global mode).
+- [x] `actions/test` fires every target that has an `alarm_type`, regardless of mode, as it fires every alarm today. Its result keeps the current shape. (Done in Sub-Phase A.)
+- [x] `async_fire_test_notification(action_id, sensor_entity_id, mode)` arms nothing (as today). The payload's `targets` lists every target with `outcome: "event_only"` and `mode` set to the service's `mode`.
+- [x] One `helpers.alarm_type_from_unique_id(unique_id)` parses the alarm type after the marker; `manual_alarm_type_for_entity` and `entities/alarms` both use it.
 
 #### Tests (`test_action_trigger.py`)
-- [ ] Two targets: A in `away`, B in `home`, with panels A=`armed_away`, B=`disarmed`. A sensor fires → only A's switch is turned on. Payload `targets` is `[{A, …, "armed"}, {B, …, mode: "standby", "skipped"}]`. Top-level `mode == "away"`.
-- [ ] Both panels match → both switches turned on, `alarm_outcome == "armed"`, `severity == "critical"`.
-- [ ] Event-only target in `away` with panel A=`armed_away` → no switch call, event fired, `severity == "high"`, `alarm_outcome == "none"`.
-- [ ] No target matches → no event at all (assert with `async_capture_events` that zero events fired).
-- [ ] Delay: target matches at trigger, panel moves to `disarmed` during the delay → nothing fires after the delay.
-- [ ] A's switch is not registered → outcome `failed` with `switch_not_found`, B still armed, `alarm_outcome == "partial"`.
-- [ ] `test_services_fire_test_notification.py`: the fired event's `targets` lists every target of the action with `outcome: "event_only"` and `mode` equal to the service's `mode`.
-- [ ] Every existing test that built actions with `modes` / `alarm_entity_ids` (in `test_action_trigger.py`, `test_actions_integration.py`, `test_socketio_push.py`, `test_action_manager.py`, `test_websocket_api.py`) is ported to targets and keeps its original assertion. Tests that set the panel only through `hass.states.async_set` register it with `register_abode_panel` under the target's entry. Don't delete one to make the suite pass.
+- [x] Two targets: A in `away`, B in `home`, with panels A=`armed_away`, B=`disarmed`. A sensor fires → only A's switch is turned on. Payload `targets` is `[{A, …, "armed"}, {B, …, mode: "standby", "skipped"}]`. Top-level `mode == "away"`.
+- [x] Both panels match → both switches turned on, `alarm_outcome == "armed"`, `severity == "critical"`.
+- [x] Event-only target in `away` with panel A=`armed_away` → no switch call, event fired, `severity == "high"`, `alarm_outcome == "none"`.
+- [x] No target matches → no event at all (assert with `async_capture_events` that zero events fired).
+- [x] Delay: target matches at trigger, panel moves to `disarmed` during the delay → nothing fires after the delay.
+- [x] A's switch is not registered → outcome `failed` with `switch_not_found`, B still armed, `alarm_outcome == "partial"`.
+- [x] The fired event's `targets` lists every target of the action with `outcome: "event_only"` and `mode` equal to the service's `mode`. In `test_action_trigger.py`, not `test_services_fire_test_notification.py`: that file tests only the service shim against a mocked coordinator.
+- [x] Every existing test that built actions with `modes` / `alarm_entity_ids` (in `test_action_trigger.py`, `test_actions_integration.py`, `test_socketio_push.py`, `test_action_manager.py`, `test_websocket_api.py`) is ported to targets and keeps its original assertion. Tests that set the panel only through `hass.states.async_set` register it with `register_abode_panel` under the target's entry. Don't delete one to make the suite pass. (Ported in Sub-Phase A; here the `test_coordinator_get_mode_*` tests move to `matching_targets`, and the integration payload-key set gains `targets`.)
+- [x] Migration: actions cut at `MAX_TARGETS` raise `action_migration_targets_truncated`, not the unresolved issue. `alarm_type_from_unique_id` parses both unique_id formats.
 
 ### Sub-Phase D: Account removal drops targets
 
