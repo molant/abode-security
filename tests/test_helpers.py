@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abode_security.const import DOMAIN
 from custom_components.abode_security.helpers import (
+    alarm_type_from_unique_id,
     find_abode_alarm_panel,
     loaded_abode_entries,
     resolve_entry,
@@ -107,10 +109,17 @@ class TestFindAbodeAlarmPanelByEntry:
         register_abode_panel(hass, a)
         assert find_abode_alarm_panel(hass, entry_id=a.entry_id) is None
 
-    async def test_without_entry_keeps_prefix_fallback(
-        self, hass: HomeAssistant
-    ) -> None:
-        hass.states.async_set("alarm_control_panel.abode_alarm", "disarmed")
-        state = find_abode_alarm_panel(hass)
-        assert state is not None
-        assert state.entity_id == "alarm_control_panel.abode_alarm"
+
+@pytest.mark.parametrize(
+    ("unique_id", "expected"),
+    [
+        ("area_1-manual-alarm-panic", "PANIC"),
+        ("aabbccddeeff-manual-alarm-silent_panic", "SILENT_PANIC"),
+        ("area_1-manual-alarm-smoke", "SMOKE"),
+        ("area_1-alarm", None),
+        (None, None),
+    ],
+)
+def test_alarm_type_from_unique_id(unique_id: str | None, expected: str | None) -> None:
+    """Either unique_id format; the type is returned whether triggerable or not."""
+    assert alarm_type_from_unique_id(unique_id) == expected

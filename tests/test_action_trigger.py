@@ -10,10 +10,13 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry, async_capture_events
 
 from custom_components.abode_security.action_manager import ActionManager
-from custom_components.abode_security.action_trigger import ActionTriggerCoordinator
+from custom_components.abode_security.action_trigger import (
+    ActionTriggerCoordinator,
+    matching_targets,
+)
 from custom_components.abode_security.config_store import ConfigStore
 from custom_components.abode_security.const import DOMAIN
 from custom_components.abode_security.shared_runtime import DATA_SHARED
@@ -119,36 +122,41 @@ class TestCoordinatorCore:
         await coordinator.async_stop()
         # Should not raise
 
-    async def test_coordinator_get_mode_standby(self, hass) -> None:
-        """Test get current mode returns standby for disarmed."""
+    async def _any_mode_action(self, hass):
+        return await _get_manager(hass).async_create(
+            name="Any mode",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[target("entry-a", None, modes=["standby", "home", "away"])],
+        )
+
+    async def test_matching_targets_standby(self, hass) -> None:
+        """A disarmed panel matches as standby."""
         hass.states.async_set("alarm_control_panel.abode_alarm", "disarmed")
-        manager = _get_manager(hass)
-        coordinator = _coordinator(hass, manager)
-        mode = coordinator._get_current_mode()
-        assert mode == "standby"
+        action = await self._any_mode_action(hass)
+        assert matching_targets(hass, action) == [(action.targets[0], "standby")]
 
-    async def test_coordinator_get_mode_home(self, hass) -> None:
-        """Test get current mode returns home for armed_home."""
+    async def test_matching_targets_home(self, hass) -> None:
+        """An armed_home panel matches as home."""
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_home")
-        manager = _get_manager(hass)
-        coordinator = _coordinator(hass, manager)
-        mode = coordinator._get_current_mode()
-        assert mode == "home"
+        action = await self._any_mode_action(hass)
+        assert matching_targets(hass, action) == [(action.targets[0], "home")]
 
-    async def test_coordinator_get_mode_away(self, hass) -> None:
-        """Test get current mode returns away for armed_away."""
+    async def test_matching_targets_away(self, hass) -> None:
+        """An armed_away panel matches as away."""
         hass.states.async_set("alarm_control_panel.abode_alarm", "armed_away")
-        manager = _get_manager(hass)
-        coordinator = _coordinator(hass, manager)
-        mode = coordinator._get_current_mode()
-        assert mode == "away"
+        action = await self._any_mode_action(hass)
+        assert matching_targets(hass, action) == [(action.targets[0], "away")]
 
-    async def test_coordinator_get_mode_no_panel(self, hass) -> None:
-        """Test get current mode returns None when no alarm panel."""
-        manager = _get_manager(hass)
-        coordinator = _coordinator(hass, manager)
-        mode = coordinator._get_current_mode()
-        assert mode is None
+    async def test_matching_targets_no_panel(self, hass) -> None:
+        """A target whose panel has no state never matches."""
+        action = await self._any_mode_action(hass)
+        assert matching_targets(hass, action) == []
+
+    async def test_matching_targets_unmapped_state(self, hass) -> None:
+        """A panel state outside STATE_TO_MODE never matches."""
+        hass.states.async_set("alarm_control_panel.abode_alarm", "arming")
+        action = await self._any_mode_action(hass)
+        assert matching_targets(hass, action) == []
 
 
 # --- Sub-Phase B: State Change Handling ---
@@ -2041,3 +2049,251 @@ class TestFireTestNotification:
         assert events == []
 
         await coordinator.async_stop()
+
+
+PANEL_A = "alarm_control_panel.abode_alarm"
+PANEL_B = "alarm_control_panel.abode_alarm_b"
+
+
+@pytest.fixture
+def entry_b(hass):
+    """A second account with its own panel and panic switch."""
+    entry = MockConfigEntry(domain=DOMAIN, entry_id="entry-b")
+    entry.add_to_hass(hass)
+    register_abode_panel(hass, entry, PANEL_B)
+    register_alarm_switch(hass, entry, "PANIC", entity_id="switch.b_panic_alarm")
+    hass.states.async_set("switch.b_panic_alarm", "off")
+    return entry
+
+
+def _target_result(entry_id, panel, mode, alarm_type, outcome):
+    return {
+        "config_entry_id": entry_id,
+        "panel_entity_id": panel,
+        "mode": mode,
+        "alarm_type": alarm_type,
+        "outcome": outcome,
+    }
+
+
+@pytest.mark.usefixtures("mock_abode", "setup_coordinator", "entry_b")
+class TestPerTargetGating:
+    """Each target is gated on its own account's panel."""
+
+    @pytest.fixture
+    async def coordinator(self, hass, setup_coordinator):
+        coordinator = _coordinator(hass, setup_coordinator)
+        await coordinator.async_start()
+        yield coordinator
+        await coordinator.async_stop()
+
+    @pytest.fixture
+    def switch_calls(self, hass) -> list[str]:
+        calls: list[str] = []
+
+        async def mock_service(call: ServiceCall) -> None:
+            calls.append(call.data["entity_id"])
+
+        hass.services.async_register("switch", "turn_on", mock_service)
+        return calls
+
+    @staticmethod
+    async def _open_door(hass) -> None:
+        hass.states.async_set("binary_sensor.door", "off")
+        await hass.async_block_till_done()
+        hass.states.async_set("binary_sensor.door", "on")
+        await hass.async_block_till_done()
+
+    @staticmethod
+    async def _create(hass, *targets, delay_seconds: int = 0):
+        return await _get_manager(hass).async_create(
+            name="Two homes",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=list(targets),
+            delay_seconds=delay_seconds,
+        )
+
+    @pytest.mark.usefixtures("coordinator")
+    async def test_only_the_target_whose_panel_matches_fires(
+        self, hass, switch_calls
+    ) -> None:
+        events = async_capture_events(hass, "abode_security.action_triggered")
+        await self._create(
+            hass,
+            target("entry-a", "PANIC", ["away"]),
+            target("entry-b", "PANIC", ["home"]),
+        )
+        hass.states.async_set(PANEL_A, "armed_away")
+        hass.states.async_set(PANEL_B, "disarmed")
+
+        await self._open_door(hass)
+
+        assert switch_calls == ["switch.panic_alarm"]
+        assert len(events) == 1
+        data = events[0].data
+        assert data["targets"] == [
+            _target_result("entry-a", PANEL_A, "away", "PANIC", "armed"),
+            _target_result("entry-b", PANEL_B, "standby", "PANIC", "skipped"),
+        ]
+        assert data["mode"] == "away"
+
+    @pytest.mark.usefixtures("coordinator")
+    async def test_both_panels_match(self, hass, switch_calls) -> None:
+        events = async_capture_events(hass, "abode_security.action_triggered")
+        await self._create(
+            hass,
+            target("entry-a", "PANIC", ["away"]),
+            target("entry-b", "PANIC", ["home"]),
+        )
+        hass.states.async_set(PANEL_A, "armed_away")
+        hass.states.async_set(PANEL_B, "armed_home")
+
+        await self._open_door(hass)
+
+        assert switch_calls == ["switch.panic_alarm", "switch.b_panic_alarm"]
+        data = events[0].data
+        assert data["alarm_outcome"] == "armed"
+        assert data["severity"] == "critical"
+        assert [t["outcome"] for t in data["targets"]] == ["armed", "armed"]
+
+    @pytest.mark.usefixtures("coordinator")
+    async def test_event_only_target_fires_the_event_without_a_switch(
+        self, hass, switch_calls
+    ) -> None:
+        events = async_capture_events(hass, "abode_security.action_triggered")
+        await self._create(hass, target("entry-a", None, ["away"]))
+        hass.states.async_set(PANEL_A, "armed_away")
+
+        await self._open_door(hass)
+
+        assert switch_calls == []
+        assert len(events) == 1
+        data = events[0].data
+        assert data["severity"] == "high"
+        assert data["alarm_outcome"] == "none"
+        assert data["targets"] == [
+            _target_result("entry-a", PANEL_A, "away", None, "event_only")
+        ]
+
+    @pytest.mark.usefixtures("coordinator")
+    async def test_away_on_a_later_target_raises_severity(
+        self, hass, switch_calls
+    ) -> None:
+        """Top-level mode is the first match's; severity looks at every match."""
+        events = async_capture_events(hass, "abode_security.action_triggered")
+        await self._create(
+            hass,
+            target("entry-a", None, ["home"]),
+            target("entry-b", None, ["away"]),
+        )
+        hass.states.async_set(PANEL_A, "armed_home")
+        hass.states.async_set(PANEL_B, "armed_away")
+
+        await self._open_door(hass)
+
+        assert switch_calls == []
+        assert events[0].data["mode"] == "home"
+        assert events[0].data["severity"] == "high"
+
+    @pytest.mark.usefixtures("coordinator")
+    async def test_no_matching_target_fires_no_event(self, hass, switch_calls) -> None:
+        events = async_capture_events(hass, "abode_security.action_triggered")
+        await self._create(
+            hass,
+            target("entry-a", "PANIC", ["away"]),
+            target("entry-b", None, ["away"]),
+        )
+        hass.states.async_set(PANEL_A, "armed_home")
+        hass.states.async_set(PANEL_B, "disarmed")
+
+        await self._open_door(hass)
+
+        assert switch_calls == []
+        assert events == []
+
+    @pytest.mark.usefixtures("coordinator")
+    async def test_panel_disarmed_during_delay_fires_nothing(
+        self, hass, switch_calls
+    ) -> None:
+        events = async_capture_events(hass, "abode_security.action_triggered")
+        await self._create(hass, target("entry-a", "PANIC", ["away"]), delay_seconds=5)
+        hass.states.async_set(PANEL_A, "armed_away")
+
+        await self._open_door(hass)
+        hass.states.async_set(PANEL_A, "disarmed")
+        await async_fire_time_changed_and_wait(hass, timedelta(seconds=6))
+
+        assert switch_calls == []
+        assert events == []
+
+    @pytest.mark.usefixtures("coordinator")
+    async def test_delay_executes_only_the_targets_still_matching(
+        self, hass, switch_calls
+    ) -> None:
+        events = async_capture_events(hass, "abode_security.action_triggered")
+        await self._create(
+            hass,
+            target("entry-a", "PANIC", ["away"]),
+            target("entry-b", "PANIC", ["away"]),
+            delay_seconds=5,
+        )
+        hass.states.async_set(PANEL_A, "armed_away")
+        hass.states.async_set(PANEL_B, "armed_away")
+
+        await self._open_door(hass)
+        hass.states.async_set(PANEL_B, "disarmed")
+        await async_fire_time_changed_and_wait(hass, timedelta(seconds=6))
+
+        assert switch_calls == ["switch.panic_alarm"]
+        assert [t["outcome"] for t in events[0].data["targets"]] == [
+            "armed",
+            "skipped",
+        ]
+
+    @pytest.mark.usefixtures("coordinator")
+    async def test_missing_switch_on_one_account_is_partial(
+        self, hass, switch_calls
+    ) -> None:
+        events = async_capture_events(hass, "abode_security.action_triggered")
+        await self._create(
+            hass,
+            target("entry-a", "PANIC", ["away"]),
+            target("entry-b", "PANIC", ["away"]),
+        )
+        er.async_get(hass).async_remove("switch.panic_alarm")
+        hass.states.async_set(PANEL_A, "armed_away")
+        hass.states.async_set(PANEL_B, "armed_away")
+
+        await self._open_door(hass)
+
+        assert switch_calls == ["switch.b_panic_alarm"]
+        data = events[0].data
+        assert data["alarm_outcome"] == "partial"
+        assert data["alarms_failed"] == ["entry-a:PANIC"]
+        assert data["alarm_failures"] == {"entry-a:PANIC": "switch_not_found"}
+        assert data["alarms_triggered"] == ["switch.b_panic_alarm"]
+        assert [t["outcome"] for t in data["targets"]] == ["failed", "armed"]
+
+    async def test_fire_test_notification_lists_every_target_as_event_only(
+        self, hass, coordinator, switch_calls
+    ) -> None:
+        events = async_capture_events(hass, "abode_security.action_triggered")
+        action = await self._create(
+            hass,
+            target("entry-a", "PANIC", ["away"]),
+            target("entry-b", None, ["home"]),
+        )
+        hass.states.async_set(PANEL_A, "disarmed")
+        hass.states.async_set(PANEL_B, "armed_home")
+
+        fired = await coordinator.async_fire_test_notification(
+            action.id, "binary_sensor.door", mode="away"
+        )
+        await hass.async_block_till_done()
+
+        assert fired is True
+        assert switch_calls == []
+        assert events[0].data["targets"] == [
+            _target_result("entry-a", PANEL_A, "away", "PANIC", "event_only"),
+            _target_result("entry-b", PANEL_B, "away", None, "event_only"),
+        ]
