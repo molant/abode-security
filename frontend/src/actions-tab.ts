@@ -1,7 +1,7 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
-import type { HomeAssistant, AbodeAction } from './types';
+import type { HomeAssistant, Account, AbodeAction } from './types';
 import { actionModes, getEntityState, isUnavailableState } from './types';
 import {
   fetchActions,
@@ -24,6 +24,8 @@ import './abode-modal';
 @customElement('abode-actions-tab')
 export class ActionsTab extends LitElement {
   @property({ attribute: false }) hass!: HomeAssistant;
+  // Loaded accounts from the panel; null until it has fetched them.
+  @property({ attribute: false }) accounts: Account[] | null = null;
   @state() private _actions: AbodeAction[] = [];
   @state() private _loading = true;
   @state() private _error: string | null = null;

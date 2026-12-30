@@ -1558,6 +1558,42 @@ class TestWebSocketSensorsAPI:
         door = response["result"]["sensors"]["door"][0]
         assert door["area"] is None
 
+    async def test_ws_entities_sensors_source(self, hass, hass_ws_client) -> None:
+        """`source` is the entry title for our sensors, else the platform."""
+        entry = MockConfigEntry(domain=DOMAIN, title="Garage", data={})
+        entry.add_to_hass(hass)
+        entity_reg = er.async_get(hass)
+        entity_reg.async_get_or_create(
+            "binary_sensor",
+            DOMAIN,
+            "ours",
+            suggested_object_id="ours",
+            config_entry=entry,
+        )
+        entity_reg.async_get_or_create(
+            "binary_sensor", "zha", "theirs", suggested_object_id="theirs"
+        )
+        for entity_id in (
+            "binary_sensor.ours",
+            "binary_sensor.theirs",
+            "binary_sensor.unregistered",
+        ):
+            hass.states.async_set(entity_id, "off", {"device_class": "door"})
+
+        client = await hass_ws_client(hass)
+        await client.send_json({"id": 1, "type": "abode_security/entities/sensors"})
+        response = await client.receive_json()
+
+        assert response["success"]
+        sources = {
+            s["entity_id"]: s["source"] for s in response["result"]["sensors"]["door"]
+        }
+        assert sources == {
+            "binary_sensor.ours": "Garage",
+            "binary_sensor.theirs": "zha",
+            "binary_sensor.unregistered": "other",
+        }
+
     @pytest.mark.parametrize(
         "hider",
         [

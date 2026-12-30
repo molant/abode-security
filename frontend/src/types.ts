@@ -140,6 +140,9 @@ export interface SensorEntity {
   // Falls back to the device's area on the backend; `null` when neither is
   // set. Older backends predating #120 may omit this entirely, hence optional.
   area?: string | null;
+  // Entry title for this integration's sensors, else the registry platform
+  // (e.g. "zha"), else "other".
+  source?: string;
 }
 
 // Backend keys sensors by Home Assistant `device_class`, which is open-ended
