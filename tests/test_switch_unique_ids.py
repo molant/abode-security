@@ -2,8 +2,10 @@
 
 These guard the refactor in #7: collapsing the seven CMS-setting subclasses
 into a table and folding ``AbodeTestModeSwitch`` onto the same base must not
-change any entity's ``unique_id`` (HA's entity_registry would re-register the
-entities under fresh ids and silently break user automations).
+change any entity's ``unique_id`` suffix (HA's entity_registry would
+re-register the entities under fresh ids and silently break user automations).
+The prefix is the panel MAC; `registry_migration.py` renames the old
+``area_1-`` prefix in place.
 """
 
 from __future__ import annotations
@@ -12,16 +14,22 @@ from unittest.mock import Mock
 
 from custom_components.abode_security.switch import (
     _CMS_SWITCHES,
+    AbodeAutomationSwitch,
     AbodeCMSSettingSwitch,
+    AbodeManualAlarmSwitch,
     AbodeTestModeSwitch,
 )
 
 from .test_constants import (
+    AUTOMATION_ABODE_ID,
+    AUTOMATION_UID,
     DISPATCH_FIRE_UID,
     DISPATCH_MEDICAL_UID,
     DISPATCH_POLICE_UID,
     DISPATCH_WITHOUT_VERIFICATION_UID,
+    MANUAL_ALARM_PANIC_UID,
     MONITORING_ACTIVE_UID,
+    PANEL_MAC,
     SEND_MEDIA_UID,
     TEST_MODE_UID,
 )
@@ -45,12 +53,27 @@ def _build_alarm() -> Mock:
 
 
 def _build_data() -> Mock:
-    return Mock()
+    data = Mock()
+    data.panel_mac = PANEL_MAC
+    return data
 
 
 def test_test_mode_switch_unique_id_preserved() -> None:
     switch = AbodeTestModeSwitch(_build_data(), _build_alarm())
     assert switch.unique_id == TEST_MODE_UID
+
+
+def test_manual_alarm_switch_unique_id_uses_panel_mac() -> None:
+    switch = AbodeManualAlarmSwitch(_build_data(), _build_alarm(), "PANIC")
+    assert switch.unique_id == MANUAL_ALARM_PANIC_UID
+
+
+def test_automation_switch_unique_id_uses_panel_mac() -> None:
+    automation = Mock()
+    automation.id = AUTOMATION_ABODE_ID
+    automation.name = "Test automation"
+    switch = AbodeAutomationSwitch(_build_data(), automation)
+    assert switch.unique_id == AUTOMATION_UID
 
 
 def test_monitoring_active_switch_unique_id_preserved() -> None:

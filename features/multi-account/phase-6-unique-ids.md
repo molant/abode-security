@@ -41,7 +41,7 @@ Current id formats (anchor on symbols; verify each before changing it):
 
 `sensor.py` already holds a legacy unique_id migration for the connection sensor. Read it as a pattern for registry migration, and leave it working.
 
-Tests that pin today's formats: `tests/test_constants.py` (`TEST_MODE_UID`, the CMS `*_UID` constants, `AUTOMATION_UID`; `ALARM_DEVICE_ID = "area_1"` is the Abode device id, which keeps its value), used by `test_switch_unique_ids.py`, `test_cms_settings_switches.py` and `test_switch.py`; `test_alarm_attached_entity.py` (`identifiers == {(DOMAIN, "area_1")}`). The mock and fixture panel MAC is `00:11:22:33:44:55` (`tests/fixtures/login.json`), so `panel_mac` is `001122334455` in tests that load the JSON fixtures (aioresponses or the mock server). Tests that use the `mock_abode` fixture (`tests/conftest.py`) get `mock_alarm.uuid = "test_alarm_uuid"`, so their `panel_mac` is `test_alarm_uuid`. Assert on that value there, and don't change the fixture to make the two agree.
+Tests that pin today's formats: `tests/test_constants.py` (`TEST_MODE_UID`, the CMS `*_UID` constants, `AUTOMATION_UID`; `ALARM_DEVICE_ID = "area_1"` is the Abode device id, which keeps its value), used by `test_switch_unique_ids.py`, `test_cms_settings_switches.py` and `test_switch.py` (`AUTOMATION_UID` only). `test_socketio_push.py` uses `AUTOMATION_UID` as the automation's Abode id in a pushed event, not as a unique_id: give that value its own constant (`AUTOMATION_ABODE_ID`) before changing `AUTOMATION_UID`. `test_alarm_attached_entity.py` (`identifiers == {(DOMAIN, "area_1")}`). The mock and fixture panel MAC is `00:11:22:33:44:55` (`tests/fixtures/login.json`), so `panel_mac` is `001122334455` in tests that load the JSON fixtures (aioresponses or the mock server). Tests that use the `mock_abode` fixture (`tests/conftest.py`) get `mock_alarm.uuid = "test_alarm_uuid"`, so their `panel_mac` is `test_alarm_uuid`. Assert on that value there, and don't change the fixture to make the two agree.
 
 ## Structure
 
@@ -67,19 +67,19 @@ docs/ARCHITECTURE.md             # update (ALREADY EXISTS): id formats table
 
 ### Baseline Test Verification (before starting implementation)
 
-- [ ] `./scripts/check.sh` passes. Read the whole output.
-- [ ] `uv run pytest -m integration` with the mock server running. Note the baseline.
-- [ ] `cd frontend && npm test` passes.
-- [ ] Read-only check against production with `mcp__home-assistant__ha_get_entity`: confirm the current unique_ids of `switch.abode_alarm_panic_alarm` and `switch.abode_alarm_test_mode`, and of one Abode automation switch if any exists. If a format differs from the table above, stop and update this spec first.
+- [x] `./scripts/check.sh` passes. Read the whole output.
+- [x] `uv run pytest -m integration` with the mock server running. Note the baseline.
+- [x] `cd frontend && npm test` passes.
+- [x] Read-only check against production with `mcp__home-assistant__ha_get_entity`: confirm the current unique_ids of `switch.abode_alarm_panic_alarm` and `switch.abode_alarm_test_mode`, and of one Abode automation switch if any exists. If a format differs from the table above, stop and update this spec first.
 
 ### Sub-Phase A: New formats
 
 > Don't delete and recreate registry entries, and don't let HA create new ones next to the old. Either loses entity_id customisations, areas and history links. Migration only ever *renames* `unique_id` / `identifiers` on the existing entry.
 
-- [ ] `AbodeSystem.panel_mac -> str`: `self.abode.get_alarm().uuid` (`Alarm.uuid` in `abode/devices/alarm.py` is `self.mac.replace(':', '').lower()`). It raises `RuntimeError` if `get_alarm()` returns `None`, since every caller runs after login. Don't fall back to `"area_1"` or the username: a fallback would bring back the collision this phase removes.
-- [ ] Manual-alarm switch unique_id → `f"{panel_mac}-manual-alarm-{type.lower()}"`. CMS and test-mode switches → `f"{panel_mac}-{suffix}"`. Keep each suffix exactly as it is today: the comment on the CMS switch about issue #7 pins them.
-- [ ] Automation switch unique_id → `f"{panel_mac}-automation-{automation.id}"`.
-- [ ] Device identifiers: alarm device and alarm-attached entities → `(DOMAIN, panel_mac)`. Other Abode devices → `(DOMAIN, f"{panel_mac}-{device.id}")`. Connection-status device → `(DOMAIN, f"{panel_mac}-system")`. Grep `identifiers=` and `via_device` across `custom_components/abode_security/` and update every one, so no `via_device` points at an old identifier.
+- [x] `AbodeSystem.panel_mac -> str`: `self.abode.get_alarm().uuid` (`Alarm.uuid` in `abode/devices/alarm.py` is `self.mac.replace(':', '').lower()`). It raises `RuntimeError` if `get_alarm()` returns `None`, since every caller runs after login. Don't fall back to `"area_1"` or the username: a fallback would bring back the collision this phase removes.
+- [x] Manual-alarm switch unique_id → `f"{panel_mac}-manual-alarm-{type.lower()}"`. CMS and test-mode switches → `f"{panel_mac}-{suffix}"`. Keep each suffix exactly as it is today: the comment on the CMS switch about issue #7 pins them.
+- [x] Automation switch unique_id → `f"{panel_mac}-automation-{automation.id}"`.
+- [x] Device identifiers: alarm device and alarm-attached entities → `(DOMAIN, panel_mac)`. Other Abode devices → `(DOMAIN, f"{panel_mac}-{device.id}")`. Connection-status device → `(DOMAIN, f"{panel_mac}-system")`. Grep `identifiers=` and `via_device` across `custom_components/abode_security/` and update every one, so no `via_device` points at an old identifier.
 
 ### Sub-Phase B: Registry migration
 
@@ -112,8 +112,8 @@ async def async_migrate_registry(
 - [ ] Device `(DOMAIN, "area_1")` becomes `(DOMAIN, "aabbccddeeff")` with the same `device.id` (HA's device id), so entities stay attached.
 - [ ] Collision: the new unique_id already exists → warning logged, old entry untouched, no exception.
 - [ ] An automation switch with unique_id `"7"` and `automation_ids={"7"}` becomes `aabbccddeeff-automation-7`. With `automation_ids=set()` it is left alone.
-- [ ] `tests/test_constants.py`: change `TEST_MODE_UID`, the CMS `*_UID` constants and `AUTOMATION_UID` to the MAC formats (`001122334455-…`). `test_switch_unique_ids.py`: `_build_data()` sets `panel_mac = "001122334455"`; add a test that `AbodeManualAlarmSwitch` gets `001122334455-manual-alarm-panic`. Without the code change these assertions see `area_1-…` and fail.
-- [ ] `test_alarm_attached_entity.py`: the expected identifiers become `{(DOMAIN, "001122334455")}`.
+- [x] `tests/test_constants.py`: change `TEST_MODE_UID`, the CMS `*_UID` constants and `AUTOMATION_UID` to the MAC formats (`001122334455-…`). `test_switch_unique_ids.py`: `_build_data()` sets `panel_mac = "001122334455"`; add a test that `AbodeManualAlarmSwitch` gets `001122334455-manual-alarm-panic`. Without the code change these assertions see `area_1-…` and fail.
+- [x] `test_alarm_attached_entity.py`: the expected identifiers become `{(DOMAIN, "001122334455")}`.
 
 ### Sub-Phase C: Docs
 

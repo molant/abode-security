@@ -196,7 +196,7 @@ class AbodeConnectionStatusSensor(SensorEntity):
         self._attr_native_value = data.abode.connection_status
         self._attr_extra_state_attributes: dict[str, str] = {}
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, "abode_system")},
+            identifiers={(DOMAIN, f"{data.panel_mac}-system")},
             name="Abode System",
             manufacturer="Abode",
         )

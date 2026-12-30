@@ -141,7 +141,8 @@ def find_abode_alarm_panel(hass: HomeAssistant, entry_id: str) -> State | None:
 
 
 # Marker embedded in every manual alarm switch's unique_id, which is built as
-# f"{alarm.id}-manual-alarm-{alarm_type.lower()}" in switch.py.
+# f"{panel_mac}-manual-alarm-{alarm_type.lower()}" in switch.py. Registries not
+# yet migrated by registry_migration.py still hold the "area_1-" prefix.
 MANUAL_ALARM_UNIQUE_ID_MARKER = "-manual-alarm-"
 
 

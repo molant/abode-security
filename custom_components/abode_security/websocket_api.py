@@ -887,7 +887,7 @@ async def websocket_entities_sensors(
 
 # Display labels for the alarm types Abode will actually let us trigger.
 # Keyed by the lowercased type embedded in the switch's unique_id
-# (see AbodeManualAlarmSwitch.__init__: "{alarm.id}-manual-alarm-{type}").
+# (see AbodeManualAlarmSwitch.__init__: "{panel_mac}-manual-alarm-{type}").
 # Labels only — membership is decided by `const.TRIGGERABLE_ALARM_TYPES`, which
 # is also what `ActionManager` accepts on write. Re-declaring the set here
 # would let the picker and the validator drift: a fourth triggerable type
