@@ -166,6 +166,23 @@ def find_abode_alarm_panel(
 MANUAL_ALARM_UNIQUE_ID_MARKER = "-manual-alarm-"
 
 
+def manual_alarm_type_for_entity(hass: HomeAssistant, entity_id: str) -> str | None:
+    """Return the upper-case alarm type behind a manual alarm switch entity.
+
+    Returns None when the entity isn't one of ours, or isn't registered.
+    """
+    entry = er.async_get(hass).async_get(entity_id)
+    if entry is None or entry.platform != DOMAIN or entry.domain != "switch":
+        return None
+
+    unique_id = entry.unique_id or ""
+    marker_at = unique_id.find(MANUAL_ALARM_UNIQUE_ID_MARKER)
+    if marker_at == -1:
+        return None
+
+    return unique_id[marker_at + len(MANUAL_ALARM_UNIQUE_ID_MARKER) :].upper()
+
+
 def alarm_switch_entity_id(
     hass: HomeAssistant, entry_id: str, alarm_type: str
 ) -> str | None:
