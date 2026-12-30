@@ -137,6 +137,12 @@ The frontend panel (`frontend/src/abode-panel.ts`) currently implements Actions 
       schedules survive the move to per-account storage and that the legacy
       file is never written.
 
+- [ ] Run the multi-account Phase 3 manual verification on the dev instance
+      before `feature/multi-account` merges into `main`: the steps are in
+      `multi-account/phase-3-panel-per-account.md` under "Manual Verification
+      with MCP Tools". They check that the Modes tab still finds the real
+      panel now that the lookup is per account with no entity_id fallback.
+
 ## Documentation
 
 - [ ] Add API documentation for frontend components
