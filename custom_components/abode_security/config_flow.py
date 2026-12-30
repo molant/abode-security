@@ -12,7 +12,7 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
@@ -41,6 +41,7 @@ from .const import (
     DOMAIN,
     LOGGER,
 )
+from .helpers import entry_option, setup_options
 
 CONF_MFA = "mfa_code"
 
@@ -245,7 +246,7 @@ class AbodeFlowHandler(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
         return AbodeOptionsFlowHandler()
 
 
-class AbodeOptionsFlowHandler(OptionsFlow):
+class AbodeOptionsFlowHandler(OptionsFlowWithReload):
     """Handle Abode options."""
 
     async def async_step_init(
@@ -253,18 +254,20 @@ class AbodeOptionsFlowHandler(OptionsFlow):
     ) -> ConfigFlowResult:
         """Handle basic options."""
         if user_input is not None:
+            # debug_logging and snapshot retention are read live; a reload would
+            # needlessly cancel pending delayed actions.
+            entry = self.config_entry
+            self.automatic_reload = setup_options(
+                user_input, entry.data
+            ) != setup_options(entry.options, entry.data)
             return self.async_create_entry(title="", data=user_input)
 
-        # Get current config values
-        polling_interval = self.config_entry.options.get(
-            CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL
+        entry = self.config_entry
+        polling_interval = entry_option(
+            entry, CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL
         )
-        enable_events = self.config_entry.options.get(
-            CONF_ENABLE_EVENTS, DEFAULT_ENABLE_EVENTS
-        )
-        retry_count = self.config_entry.options.get(
-            CONF_RETRY_COUNT, DEFAULT_RETRY_COUNT
-        )
+        enable_events = entry_option(entry, CONF_ENABLE_EVENTS, DEFAULT_ENABLE_EVENTS)
+        retry_count = entry_option(entry, CONF_RETRY_COUNT, DEFAULT_RETRY_COUNT)
         snapshot_retention_days = self.config_entry.options.get(
             CONF_SNAPSHOT_RETENTION_DAYS, DEFAULT_SNAPSHOT_RETENTION_DAYS
         )

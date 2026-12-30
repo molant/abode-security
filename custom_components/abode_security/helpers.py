@@ -2,10 +2,65 @@
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
+from typing import Any, NamedTuple
+
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN
+from .const import (
+    CONF_ENABLE_EVENTS,
+    CONF_POLLING_INTERVAL,
+    CONF_RETRY_COUNT,
+    DEFAULT_ENABLE_EVENTS,
+    DEFAULT_POLLING_INTERVAL,
+    DEFAULT_RETRY_COUNT,
+    DOMAIN,
+)
+
+
+def entry_option(entry: ConfigEntry, key: str, default: Any) -> Any:
+    """Return an option from entry.options, then entry.data, then the default.
+
+    entry.data covers entries created before the options flow existed (#326).
+    """
+    if key in entry.options:
+        return entry.options[key]
+    return entry.data.get(key, default)
+
+
+class SetupOptions(NamedTuple):
+    """The options async_setup_entry applies; changing one needs a reload."""
+
+    polling_interval: int
+    enable_events: bool
+    retry_count: int
+
+
+def setup_options(options: Mapping[str, Any], data: Mapping[str, Any]) -> SetupOptions:
+    """Resolve the setup options as async_setup_entry will apply them.
+
+    NumberSelector stores floats and checks only min/max, so a value is
+    truncated to int, and one that is not a finite number is skipped.
+    """
+
+    def _int(key: str, default: int) -> int:
+        for source in (options, data):
+            value = source.get(key)
+            if isinstance(value, int | float) and math.isfinite(value):
+                return int(value)
+        return default
+
+    enable_events = options.get(
+        CONF_ENABLE_EVENTS, data.get(CONF_ENABLE_EVENTS, DEFAULT_ENABLE_EVENTS)
+    )
+    return SetupOptions(
+        polling_interval=_int(CONF_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL),
+        enable_events=bool(enable_events),
+        retry_count=_int(CONF_RETRY_COUNT, DEFAULT_RETRY_COUNT),
+    )
 
 
 def find_abode_alarm_panel(hass: HomeAssistant) -> State | None:

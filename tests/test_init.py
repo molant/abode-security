@@ -3,13 +3,17 @@
 import logging
 from datetime import timedelta
 from http import HTTPStatus
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from homeassistant.components.alarm_control_panel import DOMAIN as ALARM_DOMAIN
+from homeassistant.components.alarm_control_panel import (
+    SCAN_INTERVAL as ALARM_SCAN_INTERVAL,
+)
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.entity_platform import async_get_platforms
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
@@ -20,7 +24,13 @@ from custom_components.abode_security.abode.exceptions import (
     Exception as AbodeException,
 )
 from custom_components.abode_security.const import (
+    CONF_ENABLE_EVENTS,
+    CONF_POLLING,
+    CONF_POLLING_INTERVAL,
+    CONF_RETRY_COUNT,
     CONF_SNAPSHOT_RETENTION_DAYS,
+    DEFAULT_ENABLE_EVENTS,
+    DEFAULT_RETRY_COUNT,
     DEFAULT_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
 )
@@ -152,6 +162,162 @@ async def test_purge_task_fires_after_daily_interval(
     purge_mock.assert_called_once()
     _kw = purge_mock.call_args.kwargs
     assert _kw["retention_days"] == DEFAULT_SNAPSHOT_RETENTION_DAYS
+
+
+async def test_setup_reads_tuning_from_entry_options(
+    hass: HomeAssistant, mock_abode: object
+) -> None:
+    """Options-flow values win over entry.data; NumberSelector floats become ints."""
+    del mock_abode
+    mock_entry = await setup_platform(
+        hass,
+        ALARM_DOMAIN,
+        data={CONF_POLLING_INTERVAL: 45, CONF_RETRY_COUNT: 2},
+        options={
+            CONF_POLLING_INTERVAL: 90.0,
+            CONF_ENABLE_EVENTS: False,
+            CONF_RETRY_COUNT: 5.0,
+        },
+    )
+
+    system = mock_entry.runtime_data
+    assert system.polling_interval == 90
+    assert isinstance(system.polling_interval, int)
+    assert system.enable_events is False
+    assert system.retry_count == 5
+    assert isinstance(system.retry_count, int)
+
+
+async def test_setup_falls_back_to_entry_data_then_defaults(
+    hass: HomeAssistant, mock_abode: object
+) -> None:
+    """Entries without options keep their entry.data values, else the defaults."""
+    del mock_abode
+    mock_entry = await setup_platform(
+        hass, ALARM_DOMAIN, data={CONF_POLLING_INTERVAL: 45}
+    )
+
+    system = mock_entry.runtime_data
+    assert system.polling_interval == 45
+    assert system.enable_events == DEFAULT_ENABLE_EVENTS
+    assert system.retry_count == DEFAULT_RETRY_COUNT
+
+
+async def test_setup_skips_non_finite_tuning_values(
+    hass: HomeAssistant, mock_abode: object
+) -> None:
+    """A NaN or infinite option falls back to entry.data, then the default."""
+    del mock_abode
+    mock_entry = await setup_platform(
+        hass,
+        ALARM_DOMAIN,
+        data={CONF_POLLING_INTERVAL: 45},
+        options={
+            CONF_POLLING_INTERVAL: float("nan"),
+            CONF_RETRY_COUNT: float("inf"),
+        },
+    )
+
+    assert mock_entry.state is ConfigEntryState.LOADED
+    system = mock_entry.runtime_data
+    assert system.polling_interval == 45
+    assert system.retry_count == DEFAULT_RETRY_COUNT
+
+
+@pytest.mark.parametrize(
+    ("interval", "quiet_until", "refreshed_by"),
+    [
+        pytest.param(90, 85, 91, id="slower-than-ha-default"),
+        pytest.param(15, 10, 16, id="faster-than-ha-default"),
+    ],
+)
+async def test_devices_refresh_at_configured_polling_interval(
+    hass: HomeAssistant,
+    mock_abode: Mock,
+    interval: int,
+    quiet_until: int,
+    refreshed_by: int,
+) -> None:
+    """In polling mode the option, not HA's 30 s default, times device refreshes."""
+    refresh = AsyncMock()
+    mock_abode.get_alarm.return_value.refresh = refresh
+    await setup_platform(
+        hass,
+        ALARM_DOMAIN,
+        data={CONF_POLLING: True},
+        options={CONF_POLLING_INTERVAL: interval},
+    )
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=quiet_until))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    refresh.assert_not_awaited()
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=refreshed_by))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    refresh.assert_awaited_once()
+
+
+async def test_push_mode_keeps_default_platform_interval(
+    hass: HomeAssistant, mock_abode: Mock
+) -> None:
+    """Without polling mode the option leaves HA's platform timer alone."""
+    del mock_abode
+    await setup_platform(
+        hass,
+        ALARM_DOMAIN,
+        data={CONF_POLLING: False},
+        options={CONF_POLLING_INTERVAL: 90},
+    )
+
+    (platform,) = async_get_platforms(hass, DOMAIN)
+    assert platform.scan_interval == ALARM_SCAN_INTERVAL
+    assert platform.scan_interval_seconds == ALARM_SCAN_INTERVAL.total_seconds()
+
+
+async def test_disabling_events_polls_instead_of_push(
+    hass: HomeAssistant, mock_abode: Mock
+) -> None:
+    """Enable Events off leaves SocketIO down and refreshes devices by polling."""
+    refresh = AsyncMock()
+    mock_abode.get_alarm.return_value.refresh = refresh
+    await setup_platform(
+        hass,
+        ALARM_DOMAIN,
+        data={CONF_POLLING: False},
+        options={CONF_ENABLE_EVENTS: False, CONF_POLLING_INTERVAL: 90},
+    )
+
+    mock_abode.events.start.assert_not_called()
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=85))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    refresh.assert_not_awaited()
+
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=91))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    refresh.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("polling", "push_starts"),
+    [
+        pytest.param(False, 1, id="push"),
+        pytest.param(True, 0, id="polling-flag-wins"),
+    ],
+)
+async def test_enabled_events_start_push_unless_polling(
+    hass: HomeAssistant, mock_abode: Mock, polling: bool, push_starts: int
+) -> None:
+    """Enable Events on starts SocketIO, except for an entry set up to poll."""
+    mock_entry = await setup_platform(
+        hass,
+        ALARM_DOMAIN,
+        data={CONF_POLLING: polling},
+        options={CONF_ENABLE_EVENTS: True},
+    )
+
+    assert mock_abode.events.start.call_count == push_starts
+    assert mock_entry.runtime_data.polling is polling
 
 
 async def test_purge_task_uses_configured_retention(

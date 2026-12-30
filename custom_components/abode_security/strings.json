@@ -46,7 +46,7 @@
         },
         "data_description": {
           "polling_interval": "How often to check Abode for updates. Lower values check more frequently but use more resources.",
-          "enable_events": "Receive real-time event notifications from Abode when available",
+          "enable_events": "Receive real-time updates from Abode. When off, devices refresh at the polling interval instead, and Abode events no longer reach Home Assistant.",
           "retry_count": "Number of times to retry failed API requests before giving up",
           "snapshot_retention_days": "How many days to keep camera snapshots in /config/www/abode_security_snapshots/ before the daily purge deletes them.",
           "debug_logging": "Unlock diagnostic tools such as the test-notification service. For detailed logs, use Settings → System → Logs or the logger.set_level service on custom_components.abode_security."
