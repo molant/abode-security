@@ -6,7 +6,7 @@ import './schedule-row';
 import './abode-modal';
 
 /**
- * Section container that lists all Home schedules below the modes grid.
+ * Section container that lists one account's Home schedules below its modes grid.
  *
  * Fetches schedules on mount via WebSocket. Admin users see an Add button
  * and per-row edit/delete controls; non-admins see read-only rows.
@@ -16,10 +16,12 @@ import './abode-modal';
  * can't use so they don't hit dead-end errors.
  *
  * @prop {HomeAssistant} hass - Required.
+ * @prop {string} entryId - Required. The account whose schedules this lists.
  */
 @customElement('abode-schedules-section')
 export class SchedulesSection extends LitElement {
   @property({ attribute: false }) hass!: HomeAssistant;
+  @property({ attribute: false }) entryId!: string;
 
   @state() private _schedules: AbodeSchedule[] = [];
   @state() private _loading = true;
@@ -152,7 +154,7 @@ export class SchedulesSection extends LitElement {
     this._loading = true;
     this._error = null;
     try {
-      const schedules = await fetchSchedules(this.hass);
+      const schedules = await fetchSchedules(this.hass, this.entryId);
       if (signal.aborted) return;
       this._schedules = schedules;
     } catch (err) {
@@ -184,11 +186,11 @@ export class SchedulesSection extends LitElement {
     this._error = null;
     try {
       if (!id) {
-        const created = await createSchedule(this.hass, data);
+        const created = await createSchedule(this.hass, this.entryId, data);
         this._schedules = [...this._schedules, created];
         this._newRow = null;
       } else {
-        const updated = await updateSchedule(this.hass, { id, ...data });
+        const updated = await updateSchedule(this.hass, this.entryId, { id, ...data });
         this._schedules = this._schedules.map((s) => (s.id === id ? updated : s));
       }
     } catch (err) {
@@ -207,7 +209,7 @@ export class SchedulesSection extends LitElement {
     this._confirmDeleteId = null;
     this._error = null;
     try {
-      await deleteSchedule(this.hass, id);
+      await deleteSchedule(this.hass, this.entryId, id);
       this._schedules = this._schedules.filter((s) => s.id !== id);
     } catch (err) {
       this._error = err instanceof Error ? err.message : 'Failed to delete schedule';

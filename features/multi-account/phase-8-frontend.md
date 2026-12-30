@@ -72,7 +72,7 @@ custom_components/abode_security/www/abode-security-panel.js  # update (ALREADY 
 ### Sub-Phase A: Data layer
 
 - [x] `websocket_entities_sensors`: each item gains `source: str`, the title of the config entry when the registry entry's `platform == DOMAIN` (via `config_entry_id`), else the registry `platform`, else `"other"` for sensors with no registry entry. `types.ts`: `SensorEntity.source?: string`.
-- [ ] `api.ts`: `fetchModes(hass, entryId)`, `setMode(hass, entryId, modeId)`, and every schedule function take `entryId` and send it as `entry_id`. `AbodeIntegrationConfig` gains `snapshot_retention_days: number`. Add `setIntegrationConfig(hass, patch: Partial<Pick<AbodeIntegrationConfig, 'debounce_seconds' | 'snapshot_retention_days'>>): Promise<AbodeIntegrationConfig>` for `config/set`. Change the existing signatures in place (no optional `entryId`), so the compiler finds every call site.
+- [x] `api.ts`: `fetchModes(hass, entryId)`, `setMode(hass, entryId, modeId)`, and every schedule function take `entryId` and send it as `entry_id`. `AbodeIntegrationConfig` gains `snapshot_retention_days: number`. Add `setIntegrationConfig(hass, patch: Partial<Pick<AbodeIntegrationConfig, 'debounce_seconds' | 'snapshot_retention_days'>>): Promise<AbodeIntegrationConfig>` for `config/set`. Change the existing signatures in place (no optional `entryId`), so the compiler finds every call site.
 - [x] `abode-panel.ts` fetches `fetchAccounts` once on connect and passes the `loaded` accounts (`Account[]`) to the tabs as an `accounts` property. Not-loaded accounts are left out of every tab.
 
 #### Tests
@@ -81,14 +81,14 @@ custom_components/abode_security/www/abode-security-panel.js  # update (ALREADY 
 
 ### Sub-Phase B: Modes tab grouped by account
 
-- [ ] `account-modes.ts`: header (title, username when not `null`; non-admins get `null`, so the username line is omitted for them, `panel_entity_id`, live mode pill read from `hass.states[panel_entity_id]`, as `modes-tab.ts` does today since #124), the three mode cards with switch buttons and action counts (from `fetchModes(entryId)`), and `<abode-schedules-section .entryId>`. Carry over the existing switch-confirmation modal and error handling from `modes-tab.ts` unchanged.
-- [ ] `modes-tab.ts` renders one `account-modes` per account, in `accounts/list` order. With exactly one account, the header row is not rendered, so the tab matches today's layout.
-- [ ] `schedules-section.ts` takes `entryId` and passes it to every call. New schedules are created on that account.
+- [x] `account-modes.ts`: header (title, username when not `null`; non-admins get `null`, so the username line is omitted for them, `panel_entity_id`, live mode pill read from `hass.states[panel_entity_id]`, as `modes-tab.ts` does today since #124), the three mode cards with switch buttons and action counts (from `fetchModes(entryId)`), and `<abode-schedules-section .entryId>`. Carry over the existing switch-confirmation modal and error handling from `modes-tab.ts` unchanged.
+- [x] `modes-tab.ts` renders one `account-modes` per account, in `accounts/list` order. With exactly one account, the header row is not rendered, so the tab matches today's layout.
+- [x] `schedules-section.ts` takes `entryId` and passes it to every call. New schedules are created on that account.
 
 #### Tests
-- [ ] Two accounts → two sections, each calling `modes/list` with its own `entry_id` (assert the WS messages). The second section's Switch button sends `modes/set` with the second id.
-- [ ] One account → no element with the account header's role or class, and the existing modes-tab assertions still pass.
-- [ ] A schedule created from the second section is sent with the second `entry_id`.
+- [x] Two accounts → two sections, each calling `modes/list` with its own `entry_id` (assert the WS messages). The second section's Switch button sends `modes/set` with the second id.
+- [x] One account → no element with the account header's role or class, and the existing modes-tab assertions still pass.
+- [x] A schedule created from the second section is sent with the second `entry_id`.
 
 ### Sub-Phase C: Actions list
 
