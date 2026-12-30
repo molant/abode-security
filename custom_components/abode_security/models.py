@@ -209,7 +209,7 @@ class AbodeSystem:
         if self.polling:
             return {
                 "ttl_seconds": self.polling_interval * 3 // 4,
-                "age_from_start": True,
+                "poll_interval": self.polling_interval,
             }
         return {"ttl_seconds": self.polling_interval}
 
