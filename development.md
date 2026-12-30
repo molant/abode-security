@@ -38,11 +38,11 @@ This guide covers local development, testing, and contribution workflows for the
 2. **Install dev dependencies**
    ```bash
    ./scripts/setup-dev.sh
-   # or, equivalently:
-   uv sync --extra dev
    ```
-   `uv` creates and manages `.venv/` for you — no separate `python -m venv`
-   step. Run all dev tools through `uv run …` (or activate `.venv` manually).
+   This installs the Python (`uv`) and npm dependencies from their lockfiles
+   and enables the git hooks in `.githooks/`. From then on, `wt new` and any
+   pull that changes a lockfile reinstall them. `uv` creates and manages
+   `.venv/` for you. Run all dev tools through `uv run …`.
 
 3. **Start Docker** (if using Colima on macOS)
    ```bash
@@ -129,10 +129,7 @@ uv run pyright custom_components/abode_security/
 **Location**: `frontend/`
 
 #### Setup
-```bash
-cd frontend
-npm install
-```
+`./scripts/setup-dev.sh` installs the frontend's npm dependencies.
 
 #### Development Build (with watch mode)
 ```bash
