@@ -34,6 +34,16 @@ The integration ships a visual panel at `/abode_security` with three tabs:
 
 > Home Assistant renamed "services" to "actions" in the UI; YAML accepts either `service:` or `action:`. Call these from **Developer Tools → Actions**.
 
+### Choosing the account
+
+`trigger_alarm`, `acknowledge_alarm`, `dismiss_alarm`, `change_setting`, `enable_test_mode` and `disable_test_mode` take an optional `config_entry_id`: the Abode account to act on, shown as the **Account** picker in Developer Tools. Leave it out while one Abode account is loaded. With more than one, a call without it fails with an error instead of picking an account. A call naming an account that is not loaded also fails. `capture_image` and `trigger_automation` have no such field: they act on the account the given entity belongs to.
+
+```yaml
+action: abode_security.enable_test_mode
+data:
+  config_entry_id: <the account's config entry id>  # the Account picker fills this in
+```
+
 ### `abode_security.trigger_alarm`
 Trigger a manual alarm. `alarm_type` is one of `PANIC`, `SILENT_PANIC`, `MEDICAL` — the only three Abode accepts on demand. `CO`, `SMOKE`, `SMOKE_CO` and `BURGLAR` are inbound classifications reported by sensors; the API rejects them with `400 errorCode 16013`, and the service refuses them up front. A non-Abode sensor therefore cannot raise a genuine Abode burglar alarm; the closest is `PANIC`, which Abode reports to monitoring as a panic, not an intrusion.
 
