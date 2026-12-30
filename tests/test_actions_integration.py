@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -92,8 +93,11 @@ def _register_manual_alarm(
 
 @pytest.fixture
 def abode_entry(hass: HomeAssistant) -> MockConfigEntry:
-    """The Abode account the tests' action targets point at."""
-    entry = MockConfigEntry(domain=DOMAIN, title="Abode")
+    """The loaded Abode account the tests' action targets point at.
+
+    Loaded because `modes/list` counts only the resolved account's targets.
+    """
+    entry = MockConfigEntry(domain=DOMAIN, title="Abode", state=ConfigEntryState.LOADED)
     entry.add_to_hass(hass)
     return entry
 
