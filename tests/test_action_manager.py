@@ -6,16 +6,21 @@ from datetime import UTC, datetime
 import pytest
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abode_security.action_manager import (
     REPAIR_ISSUE_CORRUPT_ACTIONS,
-    STORAGE_KEY,
+    STORAGE_KEY_V2,
     STORAGE_VERSION,
     AbodeAction,
     ActionManager,
     ActionStore,
+    ActionTarget,
 )
-from custom_components.abode_security.const import DOMAIN
+from custom_components.abode_security.const import DOMAIN, MAX_TARGETS
+from custom_components.abode_security.helpers import alarm_switch_entity_id
+
+from .common import register_alarm_switch, target
 
 
 async def _inject_stored_action(
@@ -23,25 +28,45 @@ async def _inject_stored_action(
     *,
     id: str,  # noqa: A002 - matches the AbodeAction field name
     name: str,
-    alarm_entity_ids: list[str],
+    targets: list[dict],
 ) -> None:
     """Write a record straight to the store, bypassing manager validation.
 
     `async_create` rejects alarm targets that can never fire (#193), so the
     only way to get one into storage is the way a real one gets there: a
-    restored backup, a hand-edited `.storage/abode_security_actions.json`, or
-    a record written before the check existed. Kept in one place so the
+    restored backup, a hand-edited storage file, or an account whose switch
+    went away after the action was saved. Kept in one place so the
     private-attribute reach isn't scattered across tests.
     """
     await manager._store.async_add(
         AbodeAction(
             id=id,
             name=name,
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=alarm_entity_ids,
+            targets=[ActionTarget.from_dict(t) for t in targets],
         )
     )
+
+
+def _entry(hass, entry_id: str) -> MockConfigEntry:
+    """Return the Abode config entry with this id, adding it if absent."""
+    if (existing := hass.config_entries.async_get_entry(entry_id)) is not None:
+        return existing
+    entry = MockConfigEntry(domain=DOMAIN, entry_id=entry_id)
+    entry.add_to_hass(hass)
+    return entry
+
+
+@pytest.fixture
+def abode_entries(hass) -> None:
+    """Configure the accounts targets name; create rejects unknown ones."""
+    for entry_id in ("entry-a", "entry-b"):
+        _entry(hass, entry_id)
+
+
+def _targets(alarm_type: str | None = "PANIC", modes: list[str] | None = None):
+    """Build entry-a's one-target list as AbodeAction takes it."""
+    return [ActionTarget.from_dict(target("entry-a", alarm_type, modes=modes))]
 
 
 class TestAbodeAction:
@@ -52,9 +77,8 @@ class TestAbodeAction:
         action = AbodeAction(
             id="uuid-1",
             name="Test Action",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=_targets(modes=["home"]),
         )
         assert action.enabled is True
         assert action.delay_seconds == 0
@@ -67,9 +91,11 @@ class TestAbodeAction:
         action = AbodeAction(
             id="uuid-2",
             name="Full Action",
-            modes=["home", "away"],
             sensor_entity_ids=["binary_sensor.door", "binary_sensor.window"],
-            alarm_entity_ids=["switch.panic_alarm", "switch.fire_alarm"],
+            targets=[
+                ActionTarget("entry-a", "PANIC", ["home", "away"]),
+                ActionTarget("entry-a", "MEDICAL", ["home", "away"]),
+            ],
             enabled=False,
             delay_seconds=30,
             last_triggered=now,
@@ -77,12 +103,12 @@ class TestAbodeAction:
         )
         assert action.id == "uuid-2"
         assert action.name == "Full Action"
-        assert action.modes == ["home", "away"]
         assert action.sensor_entity_ids == [
             "binary_sensor.door",
             "binary_sensor.window",
         ]
-        assert action.alarm_entity_ids == ["switch.panic_alarm", "switch.fire_alarm"]
+        assert [t.alarm_type for t in action.targets] == ["PANIC", "MEDICAL"]
+        assert action.targets[0].modes == ["home", "away"]
         assert action.enabled is False
         assert action.delay_seconds == 30
         assert action.last_triggered == now
@@ -93,17 +119,16 @@ class TestAbodeAction:
         action = AbodeAction(
             id="uuid-1",
             name="Test Action",
-            modes=["home", "away"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=_targets(modes=["home", "away"]),
         )
         d = action.to_dict()
         assert d["id"] == "uuid-1"
         assert d["name"] == "Test Action"
-        assert isinstance(d["modes"], list)
-        assert d["modes"] == ["home", "away"]
+        assert "modes" not in d
+        assert "alarm_entity_ids" not in d
+        assert d["targets"] == [target("entry-a", "PANIC", modes=["home", "away"])]
         assert d["sensor_entity_ids"] == ["binary_sensor.door"]
-        assert d["alarm_entity_ids"] == ["switch.panic_alarm"]
         assert d["enabled"] is True
         assert d["delay_seconds"] == 0
         assert d["last_triggered"] is None
@@ -115,9 +140,8 @@ class TestAbodeAction:
         action = AbodeAction(
             id="uuid-1",
             name="Test Action",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=_targets(modes=["home"]),
             last_triggered=now,
         )
         d = action.to_dict()
@@ -129,9 +153,8 @@ class TestAbodeAction:
         d = {
             "id": "uuid-1",
             "name": "Test Action",
-            "modes": ["home", "away"],
             "sensor_entity_ids": ["binary_sensor.door"],
-            "alarm_entity_ids": ["switch.panic_alarm"],
+            "targets": [target("entry-a", "PANIC", modes=["home", "away"])],
             "enabled": True,
             "delay_seconds": 10,
             "last_triggered": None,
@@ -140,9 +163,8 @@ class TestAbodeAction:
         action = AbodeAction.from_dict(d)
         assert action.id == "uuid-1"
         assert action.name == "Test Action"
-        assert action.modes == ["home", "away"]
+        assert action.targets == _targets(modes=["home", "away"])
         assert action.sensor_entity_ids == ["binary_sensor.door"]
-        assert action.alarm_entity_ids == ["switch.panic_alarm"]
         assert action.enabled is True
         assert action.delay_seconds == 10
         assert action.last_triggered is None
@@ -154,9 +176,8 @@ class TestAbodeAction:
         d = {
             "id": "uuid-1",
             "name": "Test Action",
-            "modes": ["home"],
             "sensor_entity_ids": ["binary_sensor.door"],
-            "alarm_entity_ids": ["switch.panic_alarm"],
+            "targets": [target("entry-a", "PANIC", modes=["home"])],
             "enabled": True,
             "delay_seconds": 0,
             "last_triggered": now.isoformat(),
@@ -174,9 +195,8 @@ class TestAbodeAction:
         original = AbodeAction(
             id="uuid-roundtrip",
             name="Roundtrip Test",
-            modes=["standby", "home", "away"],
             sensor_entity_ids=["binary_sensor.door", "binary_sensor.motion"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=_targets(modes=["standby", "home", "away"]),
             enabled=False,
             delay_seconds=45,
             last_triggered=now,
@@ -185,9 +205,8 @@ class TestAbodeAction:
         restored = AbodeAction.from_dict(original.to_dict())
         assert restored.id == original.id
         assert restored.name == original.name
-        assert restored.modes == original.modes
         assert restored.sensor_entity_ids == original.sensor_entity_ids
-        assert restored.alarm_entity_ids == original.alarm_entity_ids
+        assert restored.targets == original.targets
         assert restored.enabled == original.enabled
         assert restored.delay_seconds == original.delay_seconds
         assert restored.trigger_count == original.trigger_count
@@ -218,9 +237,8 @@ class TestActionStore:
         action = AbodeAction(
             id="test-1",
             name="Test Action",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=_targets(modes=["home"]),
         )
         await store.async_add(action)
 
@@ -238,9 +256,8 @@ class TestActionStore:
         action = AbodeAction(
             id="persist-1",
             name="Persistent Action",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.fire_alarm"],
+            targets=_targets("MEDICAL"),
         )
         await store1.async_add(action)
 
@@ -260,9 +277,8 @@ class TestActionStore:
         action = AbodeAction(
             id="remove-1",
             name="To Remove",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=_targets(modes=["home"]),
         )
         await store.async_add(action)
         assert store.get("remove-1") is not None
@@ -287,16 +303,14 @@ class TestActionStore:
         action1 = AbodeAction(
             id="list-1",
             name="Action 1",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=_targets(modes=["home"]),
         )
         action2 = AbodeAction(
             id="list-2",
             name="Action 2",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.fire_alarm"],
+            targets=_targets("MEDICAL"),
         )
         await store.async_add(action1)
         await store.async_add(action2)
@@ -309,7 +323,7 @@ class TestActionStore:
         assert "list-2" in action_ids
 
 
-@pytest.mark.usefixtures("mock_abode")
+@pytest.mark.usefixtures("mock_abode", "abode_entries")
 class TestActionManager:
     """Tests for ActionManager class."""
 
@@ -327,9 +341,8 @@ class TestActionManager:
         await manager.async_setup()
         action = await manager.async_create(
             name="Call the police",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None)],
         )
         await manager.async_record_trigger(action.id, "failed")
 
@@ -349,9 +362,8 @@ class TestActionManager:
         await manager.async_setup()
         action = await manager.async_create(
             name="A",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None)],
         )
         await manager.async_record_trigger(action.id, "failed")
         await manager.async_record_trigger(action.id)
@@ -367,9 +379,8 @@ class TestActionManager:
             {
                 "id": "uuid-1",
                 "name": "A",
-                "modes": ["home"],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": [],
+                "targets": [target("entry-a", None, modes=["home"])],
                 "last_outcome": stored,
             }
         )
@@ -388,9 +399,8 @@ class TestActionManager:
             {
                 "id": "uuid-1",
                 "name": "A",
-                "modes": ["home"],
                 "sensor_entity_ids": ["binary_sensor.door"],
-                "alarm_entity_ids": [],
+                "targets": [target("entry-a", None, modes=["home"])],
                 "last_outcome": stored,
             }
         )
@@ -404,18 +414,9 @@ class TestActionManager:
         hid each other from the repair issue.
 
         The records are injected through the store rather than created through
-        the manager because `async_create` now rejects them (#193) — this is
+        the manager because `async_create` rejects them (#193) — this is
         what a restored backup or a hand-edited storage file looks like.
         """
-        registry = er.async_get(hass)
-        entry = registry.async_get_or_create(
-            domain="switch",
-            platform=DOMAIN,
-            unique_id="1-manual-alarm-burglar",
-            suggested_object_id="abode_alarm_burglar_alarm",
-        )
-        hass.states.async_set(entry.entity_id, "off")
-
         manager = ActionManager(hass)
         await manager.async_setup()
         for index in range(2):
@@ -423,72 +424,51 @@ class TestActionManager:
                 manager,
                 id=f"uuid-{index}",
                 name="Call the police",
-                alarm_entity_ids=[entry.entity_id],
+                targets=[target("entry-a", "PANIC")],
             )
 
         offenders = manager.async_audit_alarm_targets()
         assert len(offenders) == 2, f"both actions must be reported, got {offenders}"
         assert all("Call the police" in label for label in offenders)
 
-    async def test_audit_flags_alarm_target_outside_the_switch_domain(
-        self, hass
-    ) -> None:
-        """A non-switch target fails on every trigger, so surface it up front.
+    async def test_audit_flags_alarm_target_without_a_switch(self, hass) -> None:
+        """A target whose switch doesn't resolve fails every trigger; say so now.
 
-        Actions arm via `switch.turn_on`, which silently drops entities outside
-        its own domain. `cv.entity_id` only validates the `domain.object_id`
-        shape, so a stored action can name `light.porch` — caught at arm time
-        as `entity_wrong_domain`, but the point of the audit is to say so
-        before the sensor ever trips.
+        Arming it would fail as `switch_not_found` at trigger time, but the
+        point of the audit is to say so before the sensor ever trips.
         """
-        hass.states.async_set("light.porch", "off")
-
         manager = ActionManager(hass)
         await manager.async_setup()
         await _inject_stored_action(
             manager,
-            id="uuid-not-a-switch",
-            name="Not a switch",
-            alarm_entity_ids=["light.porch"],
+            id="uuid-no-switch",
+            name="No switch",
+            targets=[target("entry-a", "PANIC")],
         )
 
         offenders = manager.async_audit_alarm_targets()
 
         assert len(offenders) == 1
-        assert next(iter(offenders.values())) == ["light.porch"]
+        assert next(iter(offenders.values())) == ["entry-a:PANIC"]
 
-    async def test_audit_leaves_third_party_switches_alone(self, hass) -> None:
-        """Arming someone else's switch is legitimate and must not be flagged.
-
-        Only Abode manual-alarm switches of an untriggerable type, and targets
-        outside the switch domain, are guaranteed failures.
-        """
-        hass.states.async_set("switch.siren_relay", "off")
+    async def test_audit_leaves_resolvable_and_event_only_targets_alone(
+        self, hass
+    ) -> None:
+        """Only targets whose alarm cannot be raised are guaranteed failures."""
+        entry = _entry(hass, "entry-a")
+        register_alarm_switch(hass, entry, "PANIC")
 
         manager = ActionManager(hass)
         await manager.async_setup()
         await manager.async_create(
-            name="Third-party siren",
-            modes=["away"],
+            name="Panic and notify",
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.siren_relay"],
+            targets=[target("entry-a", "PANIC"), target("entry-b", None)],
         )
 
         assert manager.async_audit_alarm_targets() == {}
 
     # --- #193: reject untriggerable targets at write time ---
-
-    async def _burglar_switch(self, hass) -> str:
-        """Register an Abode manual-alarm switch of an untriggerable type."""
-        registry = er.async_get(hass)
-        entry = registry.async_get_or_create(
-            domain="switch",
-            platform=DOMAIN,
-            unique_id="1-manual-alarm-burglar",
-            suggested_object_id="abode_alarm_burglar_alarm",
-        )
-        hass.states.async_set(entry.entity_id, "off")
-        return entry.entity_id
 
     async def test_create_rejects_an_untriggerable_alarm_type(self, hass) -> None:
         """Abode refuses BURGLAR on request, so the action can never fire.
@@ -496,157 +476,129 @@ class TestActionManager:
         Before #193 this was only *detected* — the action was stored, flagged
         by the audit, and failed on every trigger for the rest of its life.
         """
-        entity_id = await self._burglar_switch(hass)
         manager = ActionManager(hass)
         await manager.async_setup()
 
         with pytest.raises(ValueError, match="BURGLAR") as excinfo:
             await manager.async_create(
                 name="Call the police",
-                modes=["away"],
                 sensor_entity_ids=["binary_sensor.motion"],
-                alarm_entity_ids=[entity_id],
+                targets=[target("entry-a", "BURGLAR")],
             )
 
         assert "PANIC" in str(excinfo.value), "the message must name what to use"
         assert await manager.async_get_all() == [], "nothing may be persisted"
 
-    async def test_create_rejects_a_target_outside_the_switch_domain(
-        self, hass
-    ) -> None:
-        """`switch.turn_on` silently drops out-of-domain entities."""
-        hass.states.async_set("light.porch", "off")
+    async def test_create_rejects_a_target_without_a_switch(self, hass) -> None:
+        """No enabled switch on that account means nothing would be raised."""
         manager = ActionManager(hass)
         await manager.async_setup()
 
-        with pytest.raises(ValueError, match="not a switch"):
+        with pytest.raises(ValueError, match="no enabled PANIC alarm switch"):
             await manager.async_create(
-                name="Not a switch",
-                modes=["away"],
+                name="No switch",
                 sensor_entity_ids=["binary_sensor.motion"],
-                alarm_entity_ids=["light.porch"],
+                targets=[target("entry-a", "PANIC")],
             )
 
         assert await manager.async_get_all() == []
 
     async def test_create_reports_every_bad_target_at_once(self, hass) -> None:
         """One round-trip per bad target would make a fix a guessing game."""
-        entity_id = await self._burglar_switch(hass)
-        hass.states.async_set("light.porch", "off")
         manager = ActionManager(hass)
         await manager.async_setup()
 
         with pytest.raises(ValueError) as excinfo:
             await manager.async_create(
                 name="Everything wrong",
-                modes=["away"],
                 sensor_entity_ids=["binary_sensor.motion"],
-                alarm_entity_ids=[entity_id, "light.porch"],
+                targets=[target("entry-a", "PANIC"), target("entry-b", "MEDICAL")],
             )
 
         message = str(excinfo.value)
-        assert entity_id in message
-        assert "light.porch" in message
+        assert "entry-a:PANIC" in message
+        assert "entry-b:MEDICAL" in message
 
-    async def test_create_accepts_triggerable_and_third_party_switches(
+    async def test_create_accepts_triggerable_and_event_only_targets(
         self, hass
     ) -> None:
-        """The guard must not narrow what legitimately works.
-
-        A PANIC switch is triggerable, and arming someone else's switch is a
-        supported thing for an action to do.
-        """
-        registry = er.async_get(hass)
-        panic = registry.async_get_or_create(
-            domain="switch",
-            platform=DOMAIN,
-            unique_id="1-manual-alarm-panic",
-            suggested_object_id="abode_alarm_panic_alarm",
-        )
-        hass.states.async_set(panic.entity_id, "off")
-        hass.states.async_set("switch.siren_relay", "off")
+        """The guard must not narrow what legitimately works."""
+        entry = _entry(hass, "entry-a")
+        register_alarm_switch(hass, entry, "PANIC")
 
         manager = ActionManager(hass)
         await manager.async_setup()
         action = await manager.async_create(
             name="Panic",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=[panic.entity_id, "switch.siren_relay"],
+            targets=[target("entry-a", "PANIC"), target("entry-a", None)],
         )
 
-        assert action.alarm_entity_ids == [panic.entity_id, "switch.siren_relay"]
+        assert [t.alarm_type for t in action.targets] == ["PANIC", None]
         assert manager.async_audit_alarm_targets() == {}
 
-    async def test_update_rejects_swapping_in_an_untriggerable_alarm(
-        self, hass
-    ) -> None:
+    async def test_update_rejects_swapping_in_an_unresolvable_alarm(self, hass) -> None:
         """A working action must not be editable into a broken one."""
-        entity_id = await self._burglar_switch(hass)
         manager = ActionManager(hass)
         await manager.async_setup()
         action = await manager.async_create(
             name="Panic",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.siren_relay"],
+            targets=[target("entry-a", None)],
         )
 
-        with pytest.raises(ValueError, match="BURGLAR"):
-            await manager.async_update(action.id, alarm_entity_ids=[entity_id])
+        with pytest.raises(ValueError, match="no enabled PANIC alarm switch"):
+            await manager.async_update(action.id, targets=[target("entry-a", "PANIC")])
 
         stored = await manager.async_get(action.id)
         assert stored is not None
-        assert stored.alarm_entity_ids == ["switch.siren_relay"], "no partial write"
+        assert stored.targets == _targets(None), "no partial write"
 
-    async def test_update_rejects_a_non_list_alarm_entity_ids(self, hass) -> None:
+    async def test_update_rejects_a_non_list_targets(self, hass) -> None:
         """`None` must not be a back door around the target check.
 
         Absence of the key means "leave the targets alone"; an explicit `None`
-        is a caller mistake. Without this it skipped validation and then blew
-        up inside `_warn_missing_entities` with a TypeError.
+        is a caller mistake.
         """
         manager = ActionManager(hass)
         await manager.async_setup()
         action = await manager.async_create(
             name="Panic",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.siren_relay"],
+            targets=[target("entry-a", None)],
         )
 
         with pytest.raises(ValueError, match="must be a list"):
-            await manager.async_update(action.id, alarm_entity_ids=None)
+            await manager.async_update(action.id, targets=None)
 
         stored = await manager.async_get(action.id)
         assert stored is not None
-        assert stored.alarm_entity_ids == ["switch.siren_relay"]
+        assert stored.targets == _targets(None)
 
     async def test_stored_bad_action_can_still_be_disabled(self, hass) -> None:
         """A restored backup's dud must stay defusable.
 
         Validating the *stored* targets on every update would trap the user:
         the Actions panel's enable/disable switch sends `enabled` alone, so a
-        bad record could not even be turned off without hand-editing
-        `.storage/abode_security_actions.json`. Only updates that actually
-        supply `alarm_entity_ids` are checked — which the panel's *editor*
-        always does, so saving from there still requires fixing the target.
+        bad record could not even be turned off without hand-editing storage.
+        Only updates that actually supply `targets` are checked — which the
+        panel's *editor* always does, so saving from there still requires
+        fixing the target.
         """
-        entity_id = await self._burglar_switch(hass)
         manager = ActionManager(hass)
         await manager.async_setup()
         await _inject_stored_action(
             manager,
             id="uuid-restored",
             name="Call the police",
-            alarm_entity_ids=[entity_id],
+            targets=[target("entry-a", "PANIC")],
         )
 
         toggled = await manager.async_toggle("uuid-restored")
 
         assert toggled is not None
         assert toggled.enabled is False
-        assert toggled.alarm_entity_ids == [entity_id], "targets untouched"
+        assert toggled.targets == _targets("PANIC"), "targets untouched"
 
         renamed = await manager.async_update("uuid-restored", name="Was broken")
         assert renamed is not None
@@ -660,9 +612,8 @@ class TestActionManager:
         await manager.async_setup()
         action = await manager.async_create(
             name="Call the police",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["away"])],
         )
         action_repair.async_raise_alarm_failed_issue(
             hass,
@@ -687,13 +638,12 @@ class TestActionManager:
 
         action = await manager.async_create(
             name="Motion Alert",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["away"])],
         )
         assert action.id is not None
         assert action.name == "Motion Alert"
-        assert action.modes == ["away"]
+        assert action.targets[0].modes == ["away"]
         assert action.enabled is True
 
     async def test_manager_create_empty_name(self, hass) -> None:
@@ -704,9 +654,8 @@ class TestActionManager:
         with pytest.raises(ValueError, match="name"):
             await manager.async_create(
                 name="",
-                modes=["home"],
                 sensor_entity_ids=["binary_sensor.door"],
-                alarm_entity_ids=["switch.panic_alarm"],
+                targets=[target("entry-a", None, modes=["home"])],
             )
 
     async def test_manager_create_whitespace_name(self, hass) -> None:
@@ -717,9 +666,8 @@ class TestActionManager:
         with pytest.raises(ValueError, match="name"):
             await manager.async_create(
                 name="   ",
-                modes=["home"],
                 sensor_entity_ids=["binary_sensor.door"],
-                alarm_entity_ids=["switch.panic_alarm"],
+                targets=[target("entry-a", None, modes=["home"])],
             )
 
     async def test_manager_create_name_too_long(self, hass) -> None:
@@ -730,9 +678,8 @@ class TestActionManager:
         with pytest.raises(ValueError, match="name"):
             await manager.async_create(
                 name="x" * 101,
-                modes=["home"],
                 sensor_entity_ids=["binary_sensor.door"],
-                alarm_entity_ids=["switch.panic_alarm"],
+                targets=[target("entry-a", None, modes=["home"])],
             )
 
     async def test_manager_create_empty_modes(self, hass) -> None:
@@ -743,9 +690,8 @@ class TestActionManager:
         with pytest.raises(ValueError, match="mode"):
             await manager.async_create(
                 name="Test",
-                modes=[],
                 sensor_entity_ids=["binary_sensor.door"],
-                alarm_entity_ids=["switch.panic_alarm"],
+                targets=[target("entry-a", None, modes=[])],
             )
 
     async def test_manager_create_invalid_mode(self, hass) -> None:
@@ -756,9 +702,8 @@ class TestActionManager:
         with pytest.raises(ValueError, match="mode"):
             await manager.async_create(
                 name="Test",
-                modes=["invalid"],
                 sensor_entity_ids=["binary_sensor.door"],
-                alarm_entity_ids=["switch.panic_alarm"],
+                targets=[target("entry-a", None, modes=["invalid"])],
             )
 
     async def test_manager_create_empty_sensors(self, hass) -> None:
@@ -769,24 +714,22 @@ class TestActionManager:
         with pytest.raises(ValueError, match="sensor"):
             await manager.async_create(
                 name="Test",
-                modes=["home"],
                 sensor_entity_ids=[],
-                alarm_entity_ids=["switch.panic_alarm"],
+                targets=[target("entry-a", None, modes=["home"])],
             )
 
     async def test_manager_create_empty_alarms_is_allowed(self, hass) -> None:
-        """Empty alarm_entity_ids creates a notification-only action."""
+        """A target with no alarm type creates a notification-only action."""
         manager = ActionManager(hass)
         await manager.async_setup()
 
         action = await manager.async_create(
             name="Notify Only",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=[],
+            targets=[target("entry-a", None, modes=["home"])],
         )
 
-        assert action.alarm_entity_ids == []
+        assert [t.alarm_type for t in action.targets] == [None]
         assert action.name == "Notify Only"
 
     async def test_manager_create_invalid_delay(self, hass) -> None:
@@ -797,9 +740,8 @@ class TestActionManager:
         with pytest.raises(ValueError, match="delay"):
             await manager.async_create(
                 name="Test",
-                modes=["home"],
                 sensor_entity_ids=["binary_sensor.door"],
-                alarm_entity_ids=["switch.panic_alarm"],
+                targets=[target("entry-a", None, modes=["home"])],
                 delay_seconds=100,
             )
 
@@ -811,9 +753,8 @@ class TestActionManager:
         with pytest.raises(ValueError, match="delay"):
             await manager.async_create(
                 name="Test",
-                modes=["home"],
                 sensor_entity_ids=["binary_sensor.door"],
-                alarm_entity_ids=["switch.panic_alarm"],
+                targets=[target("entry-a", None, modes=["home"])],
                 delay_seconds=-1,
             )
 
@@ -825,9 +766,8 @@ class TestActionManager:
         # Entity doesn't exist in hass.states
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.nonexistent"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
         # Should succeed but log warning
         assert action is not None
@@ -840,9 +780,8 @@ class TestActionManager:
 
         created = await manager.async_create(
             name="Test",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
         retrieved = await manager.async_get(created.id)
         assert retrieved is not None
@@ -864,15 +803,13 @@ class TestActionManager:
 
         await manager.async_create(
             name="Action 1",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
         await manager.async_create(
             name="Action 2",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.fire_alarm"],
+            targets=[target("entry-a", None, modes=["away"])],
         )
 
         all_actions = await manager.async_get_all()
@@ -885,9 +822,8 @@ class TestActionManager:
 
         action = await manager.async_create(
             name="Original",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
         updated = await manager.async_update(action.id, name="Updated")
         assert updated is not None
@@ -901,14 +837,15 @@ class TestActionManager:
 
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
-        updated = await manager.async_update(action.id, modes=["home", "away"])
+        updated = await manager.async_update(
+            action.id, targets=[target("entry-a", None, modes=["home", "away"])]
+        )
         assert updated is not None
         assert updated.name == "Test"  # unchanged
-        assert updated.modes == ["home", "away"]
+        assert updated.targets[0].modes == ["home", "away"]
 
     async def test_manager_update_not_found(self, hass) -> None:
         """Test updating a non-existent action returns None."""
@@ -925,9 +862,8 @@ class TestActionManager:
 
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
         with pytest.raises(ValueError):
             await manager.async_update(action.id, name="")
@@ -939,9 +875,8 @@ class TestActionManager:
 
         action = await manager.async_create(
             name="To Delete",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
         result = await manager.async_delete(action.id)
         assert result is True
@@ -957,51 +892,47 @@ class TestActionManager:
 
     # --- Sub-Phase B: Helper Methods ---
 
-    async def test_manager_get_by_mode(self, hass) -> None:
-        """Test getting actions by mode."""
+    async def test_manager_get_for_sensor(self, hass) -> None:
+        """Test getting actions by sensor (mode gating moved to the trigger)."""
         manager = ActionManager(hass)
         await manager.async_setup()
 
         await manager.async_create(
-            name="Home Action",
-            modes=["home"],
+            name="Door Action",
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
         await manager.async_create(
-            name="Away Action",
-            modes=["away"],
+            name="Motion Action",
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["away"])],
         )
         await manager.async_create(
             name="Both Action",
-            modes=["home", "away"],
-            sensor_entity_ids=["binary_sensor.window"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            sensor_entity_ids=["binary_sensor.door", "binary_sensor.motion"],
+            targets=[target("entry-a", None, modes=["home", "away"])],
         )
 
-        home_actions = await manager.async_get_by_mode("home")
-        assert len(home_actions) == 2
+        door_actions = await manager.async_get_for_sensor("binary_sensor.door")
+        assert len(door_actions) == 2
 
-        away_actions = await manager.async_get_by_mode("away")
-        assert len(away_actions) == 2
+        motion_actions = await manager.async_get_for_sensor("binary_sensor.motion")
+        assert len(motion_actions) == 2
 
-    async def test_manager_get_by_mode_excludes_disabled(self, hass) -> None:
-        """Test get_by_mode excludes disabled actions."""
+    async def test_manager_get_for_sensor_excludes_disabled(self, hass) -> None:
+        """Test get_for_sensor excludes disabled actions."""
         manager = ActionManager(hass)
         await manager.async_setup()
 
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
         await manager.async_update(action.id, enabled=False)
 
-        home_actions = await manager.async_get_by_mode("home")
-        assert len(home_actions) == 0
+        door_actions = await manager.async_get_for_sensor("binary_sensor.door")
+        assert len(door_actions) == 0
 
     async def test_manager_get_enabled(self, hass) -> None:
         """Test getting only enabled actions."""
@@ -1010,15 +941,13 @@ class TestActionManager:
 
         await manager.async_create(
             name="Enabled",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
         action2 = await manager.async_create(
             name="To Disable",
-            modes=["away"],
             sensor_entity_ids=["binary_sensor.motion"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["away"])],
         )
         await manager.async_update(action2.id, enabled=False)
 
@@ -1033,9 +962,8 @@ class TestActionManager:
 
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
         assert action.enabled is True
 
@@ -1062,9 +990,8 @@ class TestActionManager:
 
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
         assert action.last_triggered is None
         assert action.trigger_count == 0
@@ -1083,9 +1010,8 @@ class TestActionManager:
 
         action = await manager.async_create(
             name="Test",
-            modes=["home"],
             sensor_entity_ids=["binary_sensor.door"],
-            alarm_entity_ids=["switch.panic_alarm"],
+            targets=[target("entry-a", None, modes=["home"])],
         )
 
         await manager.async_record_trigger(action.id)
@@ -1110,9 +1036,8 @@ def _good_record(action_id: str = "good-1", name: str = "Good") -> dict:
     return {
         "id": action_id,
         "name": name,
-        "modes": ["home"],
         "sensor_entity_ids": ["binary_sensor.door"],
-        "alarm_entity_ids": ["switch.panic_alarm"],
+        "targets": [target("entry-a", "PANIC", modes=["home"])],
         "enabled": True,
         "delay_seconds": 0,
         "last_triggered": None,
@@ -1125,7 +1050,7 @@ def _seed_storage(hass_storage, actions: dict) -> None:
 
     Use :func:`_seed_raw` for non-dict root or non-dict ``actions`` cases.
     """
-    hass_storage[STORAGE_KEY] = {
+    hass_storage[STORAGE_KEY_V2] = {
         "version": STORAGE_VERSION,
         "data": {"actions": actions},
     }
@@ -1133,7 +1058,7 @@ def _seed_storage(hass_storage, actions: dict) -> None:
 
 def _seed_raw(hass_storage, raw_data) -> None:
     """Seed hass_storage with an arbitrary payload (e.g. non-dict root)."""
-    hass_storage[STORAGE_KEY] = {"version": STORAGE_VERSION, "data": raw_data}
+    hass_storage[STORAGE_KEY_V2] = {"version": STORAGE_VERSION, "data": raw_data}
 
 
 def _get_repair_issue(hass) -> ir.IssueEntry | None:
@@ -1170,9 +1095,9 @@ class TestActionStoreLoadResilience:
         assert _get_repair_issue(hass) is not None
 
     async def test_load_skips_record_with_wrong_type(self, hass, hass_storage) -> None:
-        """A record whose ``modes`` is a string instead of a list is dropped."""
+        """A record whose target ``modes`` is a string, not a list, is dropped."""
         bad = _good_record(action_id="bad-2")
-        bad["modes"] = "away"
+        bad["targets"][0]["modes"] = "away"
         _seed_storage(
             hass_storage,
             {
@@ -1190,7 +1115,7 @@ class TestActionStoreLoadResilience:
     async def test_load_empty_file_no_regression(self, hass, hass_storage) -> None:
         """Missing storage key loads empty without raising a repair issue."""
         # Do not seed anything — store returns None.
-        assert STORAGE_KEY not in hass_storage
+        assert STORAGE_KEY_V2 not in hass_storage
 
         store = ActionStore(hass)
         await store.async_load()
@@ -1242,7 +1167,7 @@ class TestActionStoreLoadResilience:
     ) -> None:
         """A subsequent clean load removes a prior repair issue."""
         bad = _good_record(action_id="bad-3")
-        bad["modes"] = "away"
+        bad["targets"][0]["modes"] = "away"
         _seed_storage(hass_storage, {"bad-3": bad})
 
         store = ActionStore(hass)
@@ -1272,9 +1197,9 @@ class TestActionStoreLoadResilience:
         assert _get_repair_issue(hass) is not None
 
     async def test_load_invalid_mode_value(self, hass, hass_storage) -> None:
-        """A ``modes`` entry not in VALID_MODES is dropped."""
+        """A target ``modes`` entry not in VALID_MODES is dropped."""
         bad = _good_record(action_id="bad-mode")
-        bad["modes"] = ["bogus"]
+        bad["targets"][0]["modes"] = ["bogus"]
         _seed_storage(hass_storage, {"bad-mode": bad})
 
         store = ActionStore(hass)
@@ -1334,3 +1259,163 @@ class TestActionStoreLoadResilience:
         assert loaded.trigger_count == 0
         assert loaded.last_triggered is None
         assert _get_repair_issue(hass) is None
+
+
+def _v2_record(action_id: str, targets: list[dict]) -> dict:
+    """Build a v2 action record with the given targets."""
+    return {
+        "id": action_id,
+        "name": f"Action {action_id}",
+        "sensor_entity_ids": ["binary_sensor.door"],
+        "targets": targets,
+        "enabled": True,
+        "delay_seconds": 0,
+        "last_triggered": None,
+        "trigger_count": 0,
+    }
+
+
+_BAD_TARGET_LISTS = {
+    "zero_targets": [],
+    "too_many_targets": [
+        target(f"entry-{index}", None) for index in range(MAX_TARGETS + 1)
+    ],
+    "duplicate_pair": [target("entry-a", "PANIC"), target("entry-a", "PANIC")],
+    "empty_modes": [target("entry-a", "PANIC", modes=[])],
+    "untriggerable_type": [target("entry-a", "SMOKE")],
+}
+
+
+@pytest.mark.usefixtures("mock_abode", "abode_entries")
+class TestActionTargets:
+    """Targets replace an action's modes and alarm_entity_ids (#325)."""
+
+    async def test_two_targets_on_different_entries_round_trip_in_order(
+        self, hass
+    ) -> None:
+        register_alarm_switch(hass, _entry(hass, "entry-a"), "PANIC")
+        manager = ActionManager(hass)
+        await manager.async_setup()
+        targets = [
+            target("entry-b", None, modes=["away", "home"]),
+            target("entry-a", "PANIC", modes=["away"]),
+        ]
+
+        created = await manager.async_create(
+            name="Both houses",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=targets,
+        )
+
+        reloaded = ActionStore(hass)
+        await reloaded.async_load()
+        action = reloaded.get(created.id)
+        assert action is not None
+        assert [t.to_dict() for t in action.targets] == [
+            # Modes are stored in MODE_ORDER, whatever order they came in.
+            target("entry-b", None, modes=["home", "away"]),
+            target("entry-a", "PANIC", modes=["away"]),
+        ]
+
+    @pytest.mark.parametrize("case", sorted(_BAD_TARGET_LISTS))
+    async def test_invalid_targets_are_dropped_on_load(
+        self, hass, hass_storage, case
+    ) -> None:
+        hass_storage[STORAGE_KEY_V2] = {
+            "version": STORAGE_VERSION,
+            "data": {"actions": {"bad": _v2_record("bad", _BAD_TARGET_LISTS[case])}},
+        }
+
+        store = ActionStore(hass)
+        await store.async_load()
+
+        assert store.get_all() == []
+        assert _get_repair_issue(hass) is not None
+
+    @pytest.mark.parametrize("case", sorted(_BAD_TARGET_LISTS))
+    async def test_invalid_targets_are_rejected_by_create(self, hass, case) -> None:
+        manager = ActionManager(hass)
+        await manager.async_setup()
+
+        with pytest.raises(ValueError):
+            await manager.async_create(
+                name="Bad",
+                sensor_entity_ids=["binary_sensor.door"],
+                targets=_BAD_TARGET_LISTS[case],
+            )
+
+        assert await manager.async_get_all() == []
+
+    async def test_target_on_an_unknown_account_is_rejected(self, hass) -> None:
+        """Its panel is never found, so an event-only target would never match."""
+        manager = ActionManager(hass)
+        await manager.async_setup()
+
+        with pytest.raises(ValueError, match="not configured"):
+            await manager.async_create(
+                name="Typo",
+                sensor_entity_ids=["binary_sensor.door"],
+                targets=[target("no-such-entry", None)],
+            )
+
+    async def test_two_alarm_types_on_one_entry_are_accepted(self, hass) -> None:
+        entry = _entry(hass, "entry-a")
+        register_alarm_switch(hass, entry, "PANIC")
+        register_alarm_switch(hass, entry, "MEDICAL")
+        manager = ActionManager(hass)
+        await manager.async_setup()
+
+        action = await manager.async_create(
+            name="Panic and medical",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[target("entry-a", "PANIC"), target("entry-a", "MEDICAL")],
+        )
+
+        assert [t.alarm_type for t in action.targets] == ["PANIC", "MEDICAL"]
+
+    async def test_alarm_switch_entity_id_matches_on_the_marker(self, hass) -> None:
+        """Today's area_1 prefix and the Phase 6 MAC prefix both resolve."""
+        entry_a, entry_b = _entry(hass, "entry-a"), _entry(hass, "entry-b")
+        old = register_alarm_switch(hass, entry_a, "PANIC", unique_id_prefix="area_1")
+        new = register_alarm_switch(
+            hass, entry_b, "PANIC", unique_id_prefix="aabbccddeeff"
+        )
+
+        assert alarm_switch_entity_id(hass, "entry-a", "PANIC") == old
+        assert alarm_switch_entity_id(hass, "entry-b", "PANIC") == new
+        assert alarm_switch_entity_id(hass, "entry-a", "MEDICAL") is None
+
+    async def test_alarm_switch_entity_id_skips_disabled_switches(self, hass) -> None:
+        entry = _entry(hass, "entry-a")
+        entity_id = register_alarm_switch(hass, entry, "PANIC")
+        er.async_get(hass).async_update_entity(
+            entity_id, disabled_by=er.RegistryEntryDisabler.USER
+        )
+
+        assert alarm_switch_entity_id(hass, "entry-a", "PANIC") is None
+
+    async def test_get_for_sensor_returns_enabled_actions_watching_it(
+        self, hass
+    ) -> None:
+        manager = ActionManager(hass)
+        await manager.async_setup()
+        watching = await manager.async_create(
+            name="Door",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[target("entry-a", None)],
+        )
+        await manager.async_create(
+            name="Door, disabled",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[target("entry-a", None)],
+            enabled=False,
+        )
+        await manager.async_create(
+            name="Window",
+            sensor_entity_ids=["binary_sensor.window"],
+            targets=[target("entry-a", None)],
+        )
+
+        found = await manager.async_get_for_sensor("binary_sensor.door")
+
+        assert [action.id for action in found] == [watching.id]

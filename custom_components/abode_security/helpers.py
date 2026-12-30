@@ -157,21 +157,22 @@ def find_abode_alarm_panel(
 MANUAL_ALARM_UNIQUE_ID_MARKER = "-manual-alarm-"
 
 
-def manual_alarm_type_for_entity(hass: HomeAssistant, entity_id: str) -> str | None:
-    """Return the upper-case alarm type behind a manual alarm switch entity.
+def alarm_switch_entity_id(
+    hass: HomeAssistant, entry_id: str, alarm_type: str
+) -> str | None:
+    """Return the enabled manual-alarm switch of ``alarm_type`` on one account.
 
-    Returns None when the entity isn't one of ours, or isn't registered.
-    Reads the unique_id rather than pattern-matching the entity_id so a
-    renamed panel device doesn't break the lookup.
+    Matches the unique_id suffix after the marker, never its prefix, which
+    differs between unique_id formats.
     """
-    registry = er.async_get(hass)
-    entry = registry.async_get(entity_id)
-    if entry is None or entry.platform != DOMAIN or entry.domain != "switch":
-        return None
-
-    unique_id = entry.unique_id or ""
-    marker_at = unique_id.find(MANUAL_ALARM_UNIQUE_ID_MARKER)
-    if marker_at == -1:
-        return None
-
-    return unique_id[marker_at + len(MANUAL_ALARM_UNIQUE_ID_MARKER) :].upper()
+    suffix = MANUAL_ALARM_UNIQUE_ID_MARKER + alarm_type.lower()
+    for entry in er.async_entries_for_config_entry(er.async_get(hass), entry_id):
+        if (
+            entry.domain == "switch"
+            and entry.platform == DOMAIN
+            and entry.disabled_by is None
+            and (entry.unique_id or "").endswith(suffix)
+        ):
+            entity_id: str = entry.entity_id
+            return entity_id
+    return None

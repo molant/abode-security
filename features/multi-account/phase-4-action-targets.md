@@ -78,27 +78,29 @@ docs/ARCHITECTURE.md             # update (ALREADY EXISTS): action model section
 
 ### Baseline Test Verification (before starting implementation)
 
-- [ ] `./scripts/check.sh` passes. Read the whole output.
-- [ ] `uv run pytest -m integration` with the mock server running. Note the baseline.
-- [ ] `cd frontend && npm test` passes.
+- [x] `./scripts/check.sh` passes. Read the whole output.
+- [x] `uv run pytest -m integration` with the mock server running. Note the baseline.
+- [x] `cd frontend && npm test` passes.
 
 ### Sub-Phase A: Model and v2 store
 
 > Don't keep `modes` or `alarm_entity_ids` on `AbodeAction` "for compatibility". Two sources of truth for gating is the bug this phase removes. The only code that knows the v1 shape is `action_migration.py`.
 
-- [ ] `ActionTarget` dataclass as in the README, with `to_dict` / `from_dict`. `from_dict` rejects: a non-string or empty `config_entry_id`; an `alarm_type` that is neither `None` nor in `TRIGGERABLE_ALARM_TYPES`; `modes` empty or outside `VALID_MODES`. Store `modes` deduplicated, in the order of a new `MODE_ORDER = ("standby", "home", "away")` in `action_manager.py` (`VALID_MODES` is a set and has no order).
-- [ ] `AbodeAction`: remove `modes` and `alarm_entity_ids`, add `targets: list[ActionTarget]`. `from_dict` requires 1–`MAX_TARGETS` targets (add `MAX_TARGETS` to `const.py` with the README's value), each valid, with no duplicate `(config_entry_id, alarm_type)`. An invalid record is dropped and reported through the existing `corrupt_action_records` path.
-- [ ] `ActionStore` key becomes `"abode_security_actions_v2"` (constant `STORAGE_KEY_V2`). Keep `STORAGE_KEY = "abode_security_actions"` as the legacy name.
-- [ ] `ActionManager._validate_action` validates targets the same way. `_alarm_target_failure_reason(target: ActionTarget)` checks, for a target with an `alarm_type`, that `alarm_switch_entity_id(hass, target.config_entry_id, target.alarm_type)` resolves to a registered, enabled switch. The audit (`async_audit_alarm_targets`) raises `untriggerable_alarm` for targets that don't resolve, keyed by `f"{action.name} ({action.id[:8]})"` as today. Each offender value is the target label `f"{config_entry_id}:{alarm_type}"`, since an unresolved target has no entity_id.
-- [ ] `helpers.alarm_switch_entity_id(hass, entry_id, alarm_type) -> str | None`: the registry entry with domain `switch`, platform `DOMAIN`, `config_entry_id == entry_id`, whose unique_id contains `MANUAL_ALARM_UNIQUE_ID_MARKER` followed by `alarm_type.lower()`. It must keep working after Phase 6 changes the prefix in front of the marker; match on the marker, never on `area_1`.
-- [ ] Replace `async_get_by_mode` with `async_get_for_sensor(entity_id) -> list[AbodeAction]` (enabled actions whose `sensor_entity_ids` contain it). Gating moves to the trigger (Sub-Phase C).
-- [ ] `async_create` / `async_update` take `targets: list[dict]` instead of `modes` and `alarm_entity_ids`. Remove the `supplies_alarms` special case. Saving an action with targets clears its `action_no_targets_<id>` issue (Sub-Phase D).
+> Removing the fields breaks every caller, and each commit must pass `check.sh`. So this sub-phase also switches the `actions/create|update` schemas to `targets` (Sub-Phase E's first item), makes `actions/test` fire alarm targets (Sub-Phase C), and ports every existing test to targets. The trigger keeps the global mode gate here, applied to "any target has the mode"; Sub-Phase C replaces it with per-target gating.
+
+- [x] `ActionTarget` dataclass as in the README, with `to_dict` / `from_dict`. `from_dict` rejects: a non-string or empty `config_entry_id`; an `alarm_type` that is neither `None` nor in `TRIGGERABLE_ALARM_TYPES`; `modes` empty or outside `VALID_MODES`. Store `modes` deduplicated, in the order of a new `MODE_ORDER = ("standby", "home", "away")` in `action_manager.py` (`VALID_MODES` is a set and has no order).
+- [x] `AbodeAction`: remove `modes` and `alarm_entity_ids`, add `targets: list[ActionTarget]`. `from_dict` requires 1–`MAX_TARGETS` targets (add `MAX_TARGETS` to `const.py` with the README's value), each valid, with no duplicate `(config_entry_id, alarm_type)`. An invalid record is dropped and reported through the existing `corrupt_action_records` path.
+- [x] `ActionStore` key becomes `"abode_security_actions_v2"` (constant `STORAGE_KEY_V2`). Keep `STORAGE_KEY = "abode_security_actions"` as the legacy name.
+- [x] `ActionManager._validate_action` validates targets the same way. `_alarm_target_failure_reason(target: ActionTarget)` checks that `target.config_entry_id` is an `abode_security` config entry (loaded or not; otherwise the target can never match) and, for a target with an `alarm_type`, that `alarm_switch_entity_id(hass, target.config_entry_id, target.alarm_type)` resolves to a registered, enabled switch. As today (#193), create and update reject a supplied target that fails this check, and the audit (`async_audit_alarm_targets`) raises `untriggerable_alarm` for stored targets that don't resolve, keyed by `f"{action.name} ({action.id[:8]})"` as today. Each offender value is the target label `f"{config_entry_id}:{alarm_type}"`, since an unresolved target has no entity_id.
+- [x] `helpers.alarm_switch_entity_id(hass, entry_id, alarm_type) -> str | None`: the registry entry with domain `switch`, platform `DOMAIN`, `config_entry_id == entry_id`, whose unique_id contains `MANUAL_ALARM_UNIQUE_ID_MARKER` followed by `alarm_type.lower()`. It must keep working after Phase 6 changes the prefix in front of the marker; match on the marker, never on `area_1`.
+- [x] Replace `async_get_by_mode` with `async_get_for_sensor(entity_id) -> list[AbodeAction]` (enabled actions whose `sensor_entity_ids` contain it). Gating moves to the trigger (Sub-Phase C).
+- [x] `async_create` / `async_update` take `targets: list[dict]` instead of `modes` and `alarm_entity_ids`. Remove the `supplies_alarms` special case; `async_update` still validates targets only when the caller supplies them, so a stored action with an unresolvable target stays disableable. (Clearing `action_no_targets_<id>` on save is done in Sub-Phase D, which creates that issue.)
 
 #### Tests (`test_action_manager.py`)
-- [ ] Round-trip: an action with two targets on different entries survives save → reload with targets in order.
-- [ ] Rejections, one test each: zero targets, `MAX_TARGETS + 1` targets, duplicate `(entry, alarm_type)`, empty `modes`, `alarm_type="SMOKE"`. Each asserts the record is dropped on load and rejected by `async_create`.
-- [ ] Two targets on the **same** entry with different alarm types are accepted.
-- [ ] `alarm_switch_entity_id` finds the switch whose unique_id is `area_1-manual-alarm-panic` **and** one whose unique_id is `aabbccddeeff-manual-alarm-panic` (the Phase 6 format), each under its own entry.
+- [x] Round-trip: an action with two targets on different entries survives save → reload with targets in order.
+- [x] Rejections, one test each: zero targets, `MAX_TARGETS + 1` targets, duplicate `(entry, alarm_type)`, empty `modes`, `alarm_type="SMOKE"`. Each asserts the record is dropped on load and rejected by `async_create`.
+- [x] Two targets on the **same** entry with different alarm types are accepted.
+- [x] `alarm_switch_entity_id` finds the switch whose unique_id is `area_1-manual-alarm-panic` **and** one whose unique_id is `aabbccddeeff-manual-alarm-panic` (the Phase 6 format), each under its own entry.
 
 ### Sub-Phase B: Legacy import
 
