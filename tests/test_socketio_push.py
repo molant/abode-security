@@ -52,7 +52,7 @@ from custom_components.abode_security.const import CONF_POLLING
 from custom_components.abode_security.shared_runtime import DATA_SHARED
 
 from .common import target
-from .test_constants import ALARM_ENTITY_ID, AUTOMATION_UID
+from .test_constants import ALARM_ENTITY_ID, AUTOMATION_ABODE_ID
 
 FRONT_DOOR_DEVICE_ID = "RF:01430030"
 FRONT_DOOR_ENTITY_ID = "binary_sensor.front_door"
@@ -339,7 +339,7 @@ async def test_automation_push_invokes_automation_edit_callbacks(
             mock_url,
             "com.goabode.automation",
             {
-                "id": AUTOMATION_UID,
+                "id": AUTOMATION_ABODE_ID,
                 "event_type": "Automation",
                 "event_name": "Test automation edited",
             },
@@ -350,7 +350,7 @@ async def test_automation_push_invokes_automation_edit_callbacks(
             lambda: len(captured) >= 1,
             message="AUTOMATION_EDIT callback never fired",
         )
-        assert captured[0]["id"] == AUTOMATION_UID
+        assert captured[0]["id"] == AUTOMATION_ABODE_ID
 
 
 # ---------------------------------------------------------------------------

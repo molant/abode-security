@@ -111,13 +111,17 @@ class AbodeDevice(AbodeEntity):
         self._device = device
         self._attr_unique_id = device.uuid
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._device.id)},
+            identifiers={(DOMAIN, self._device_identifier())},
             manufacturer="Abode",
             model=self._device.type,
             name=self._device.name,
             sw_version="1.0.0",
         )
         self._sync_attrs()
+
+    def _device_identifier(self) -> str:
+        """Return the device registry id; Abode device ids repeat across panels."""
+        return f"{self._data.panel_mac}-{self._device.id}"
 
     async def async_added_to_hass(self) -> None:
         """Subscribe to device events."""
@@ -175,7 +179,7 @@ class AbodeAlarmAttachedEntity(AbodeEntity):
         super().__init__(data)
         self._alarm = alarm
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._alarm.id)},
+            identifiers={(DOMAIN, data.panel_mac)},
             manufacturer="Abode",
             model=self._alarm.type,
             name=self._alarm.name,
@@ -191,7 +195,7 @@ class AbodeAutomation(AbodeEntity):
         super().__init__(data)
         self._automation = automation
         self._attr_name = automation.name
-        self._attr_unique_id = automation.id
+        self._attr_unique_id = f"{data.panel_mac}-automation-{automation.id}"
         self._attr_extra_state_attributes = {
             "type": "CUE automation",
         }
