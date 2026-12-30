@@ -80,6 +80,10 @@
     "action_migration_records_dropped": {
       "title": "Abode Security: some actions could not be imported",
       "description": "Actions not imported from the previous version: {count}. Their records in `.storage/abode_security_actions` could not be read, so they were skipped; see the Home Assistant logs for each one. The file itself was not changed. \"all\" means the file as a whole could not be read and nothing was imported. The import runs only once: recreate the missing actions in the Actions panel, then ignore this issue."
+    },
+    "action_migration_targets_truncated": {
+      "title": "Abode Security: some actions lost alarms over the limit",
+      "description": "These actions were imported from the previous version with more than {max} alarms, the most an action can hold, so only the first {max} were kept: {actions}. Open each one in the Actions panel and check its alarms; split it into two actions if you need the rest. The previous version's storage file was not changed. The import runs only once, so this issue does not go away by itself: ignore it once you have fixed the actions."
     }
   },
   "exceptions": {

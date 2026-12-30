@@ -60,6 +60,8 @@ EXPECTED_EVENT_KEYS = {
     "alarm_outcome",
     "alarm_failures",
     "severity",
+    # 1 per-target outcome
+    "targets",
 }
 
 
@@ -788,10 +790,10 @@ class TestActionTriggerIntegration:
         assert updated1.trigger_count == 1
         assert updated2.trigger_count == 1
 
-    async def test_enriched_event_payload_all_19_keys(
+    async def test_enriched_event_payload_all_20_keys(
         self, hass: HomeAssistant, integration_setup
     ) -> None:
-        """Fired event includes 7 original + 6 context + 3 snapshot + 3 outcome keys."""
+        """Fired event includes 7 original + 6 context + 3 snapshot + 3 outcome + 1 targets keys."""
         action_manager = integration_setup["action_manager"]
         events_fired = []
 
@@ -832,8 +834,8 @@ class TestActionTriggerIntegration:
         assert len(events_fired) == 1
         event_data = events_fired[0].data
 
-        # All 19 keys must be present
-        # (7 original + 6 Phase 1 context + 3 Phase 2 snapshot + 3 outcome)
+        # All 20 keys must be present
+        # (7 original + 6 Phase 1 context + 3 Phase 2 snapshot + 3 outcome + 1 targets)
         assert set(event_data.keys()) == EXPECTED_EVENT_KEYS
 
         # Original 7 keys
@@ -869,19 +871,19 @@ class TestActionTriggerIntegration:
         assert event_data["snapshot_path"] is None
         assert event_data["snapshot_error"] is None
 
-    async def test_snapshot_capture_with_co_located_camera_all_19_keys(
+    async def test_snapshot_capture_with_co_located_camera_all_20_keys(
         self, hass: HomeAssistant, integration_setup, tmp_path: Path
     ) -> None:
-        """Snapshot is captured and the full 19-key event payload is present.
+        """Snapshot is captured and the full 20-key event payload is present.
 
         Registers a camera on the same device as the triggering sensor, patches
         camera.snapshot to write a tiny JPEG, triggers in home mode, and asserts:
         - snapshot_path points at an existing file
-        - all 19 keys are present
+        - all 20 keys are present
         - the 7 original backwards-compat keys keep their types
 
         The 3 outcome keys are only checked for presence here; their values are
-        asserted in `test_enriched_event_payload_all_19_keys`.
+        asserted in `test_enriched_event_payload_all_20_keys`.
         """
         action_manager = integration_setup["action_manager"]
         events_fired = []
@@ -952,7 +954,7 @@ class TestActionTriggerIntegration:
         assert len(events_fired) == 1
         event_data = events_fired[0].data
 
-        # All 19 keys must be present
+        # All 20 keys must be present
         assert set(event_data.keys()) == EXPECTED_EVENT_KEYS
 
         # Original 7 keys — types unchanged for backwards-compat

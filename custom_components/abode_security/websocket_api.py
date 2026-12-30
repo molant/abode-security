@@ -30,8 +30,8 @@ from .config_store import MAX_SNAPSHOT_RETENTION_DAYS, MIN_SNAPSHOT_RETENTION_DA
 from .const import CONF_DEBUG_LOGGING, DOMAIN, MAX_TARGETS, TRIGGERABLE_ALARM_TYPES
 from .helpers import (
     ENTRY_ID,
-    MANUAL_ALARM_UNIQUE_ID_MARKER,
     alarm_switch_entity_id,
+    alarm_type_from_unique_id,
     find_abode_alarm_panel,
     loaded_abode_entries,
     resolve_ws_entry,
@@ -931,14 +931,10 @@ async def websocket_entities_alarms(
         # that list is for display rather than for arming something.)
         if entry.disabled_by is not None:
             continue
-        unique_id = entry.unique_id or ""
-        marker_at = unique_id.find(MANUAL_ALARM_UNIQUE_ID_MARKER)
-        if marker_at == -1:
+        upper_type = alarm_type_from_unique_id(entry.unique_id)
+        if upper_type is None or upper_type not in TRIGGERABLE_ALARM_TYPES:
             continue
-
-        alarm_type = unique_id[marker_at + len(MANUAL_ALARM_UNIQUE_ID_MARKER) :]
-        if alarm_type.upper() not in TRIGGERABLE_ALARM_TYPES:
-            continue
+        alarm_type = upper_type.lower()
 
         # Prefer the live friendly_name; fall back to the curated label rather
         # than a raw entity_id when the entity hasn't written state yet. A type

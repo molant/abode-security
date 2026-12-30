@@ -109,52 +109,36 @@ def resolve_ws_entry(
     return None
 
 
-def find_abode_alarm_panel(
-    hass: HomeAssistant, entry_id: str | None = None
-) -> State | None:
-    """Return the State of the Abode alarm_control_panel, or None.
+def find_abode_alarm_panel(hass: HomeAssistant, entry_id: str) -> State | None:
+    """Return the State of the panel registered to one config entry, or None.
 
-    With ``entry_id``, only the panel registered to that config entry, and no
-    entity_id fallback: the prefix scan cannot tell accounts apart, and arming
-    the wrong base unit is worse than finding no panel.
-
-    Without it, resolves via the entity registry first (matches
-    platform=DOMAIN + domain="alarm_control_panel"), so a user-renamed
-    entity_id still resolves correctly.
-
-    Falls back to a `state.entity_id.startswith("alarm_control_panel.abode")`
-    scan for two cases:
-      1. Older installs that pre-date config-entry registration with the
-         current platform name.
-      2. Test scenarios that set states directly via `hass.states.async_set`
-         without going through the entity registry.
-
-    Only `action_trigger` still calls it without an id; #325 scopes it too.
+    No entity_id fallback: a prefix scan cannot tell accounts apart, and
+    arming the wrong base unit is worse than finding no panel.
     """
     registry = er.async_get(hass)
-    if entry_id is not None:
-        for entry in er.async_entries_for_config_entry(registry, entry_id):
-            if entry.domain == "alarm_control_panel" and entry.platform == DOMAIN:
-                state = hass.states.get(entry.entity_id)
-                if state is not None:
-                    return state
-        return None
-
-    for entry in registry.entities.values():
+    for entry in er.async_entries_for_config_entry(registry, entry_id):
         if entry.domain == "alarm_control_panel" and entry.platform == DOMAIN:
             state = hass.states.get(entry.entity_id)
             if state is not None:
                 return state
-
-    for state in hass.states.async_all("alarm_control_panel"):
-        if state.entity_id.startswith("alarm_control_panel.abode"):
-            return state
     return None
 
 
 # Marker embedded in every manual alarm switch's unique_id, which is built as
 # f"{alarm.id}-manual-alarm-{alarm_type.lower()}" in switch.py.
 MANUAL_ALARM_UNIQUE_ID_MARKER = "-manual-alarm-"
+
+
+def alarm_type_from_unique_id(unique_id: str | None) -> str | None:
+    """Return the upper-case alarm type in a manual alarm switch's unique_id.
+
+    Reads what follows the marker, so any prefix works. None without one.
+    """
+    unique_id = unique_id or ""
+    marker_at = unique_id.find(MANUAL_ALARM_UNIQUE_ID_MARKER)
+    if marker_at == -1:
+        return None
+    return unique_id[marker_at + len(MANUAL_ALARM_UNIQUE_ID_MARKER) :].upper()
 
 
 def manual_alarm_type_for_entity(hass: HomeAssistant, entity_id: str) -> str | None:
@@ -165,13 +149,7 @@ def manual_alarm_type_for_entity(hass: HomeAssistant, entity_id: str) -> str | N
     entry = er.async_get(hass).async_get(entity_id)
     if entry is None or entry.platform != DOMAIN or entry.domain != "switch":
         return None
-
-    unique_id = entry.unique_id or ""
-    marker_at = unique_id.find(MANUAL_ALARM_UNIQUE_ID_MARKER)
-    if marker_at == -1:
-        return None
-
-    return unique_id[marker_at + len(MANUAL_ALARM_UNIQUE_ID_MARKER) :].upper()
+    return alarm_type_from_unique_id(entry.unique_id)
 
 
 def alarm_switch_entity_id(
