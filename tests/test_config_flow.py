@@ -428,7 +428,7 @@ async def test_options_flow_prefill_skips_malformed_stored_values(
     assert defaults[CONF_RETRY_COUNT] == 2
 
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], user_input={CONF_SNAPSHOT_RETENTION_DAYS: 60}
+        result["flow_id"], user_input={}
     )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
