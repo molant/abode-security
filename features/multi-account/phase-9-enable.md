@@ -73,11 +73,11 @@ features/pending.md              # update (ALREADY EXISTS): legacy file cleanup 
 
 ### Sub-Phase B: Docs
 
-- [ ] `README.md`: a short "Multiple Abode accounts" section. Add each account through Add integration; actions can target several panels; services take `config_entry_id` when more than one account is configured.
-- [ ] `docs/configuration.md`: the same in more detail, plus that snapshot retention is a shared setting on the Cameras tab.
-- [ ] `docs/notifications.md`: a section advising one place per rule. Don't recreate an automation that already exists in the Abode app as an integration action, since both would fire.
-- [ ] `docs/ARCHITECTURE.md`: final sweep. No text may describe a single entry, domain-scoped per-account state, or `single_config_entry`.
-- [ ] `features/pending.md`: add "Delete legacy `abode_security_actions` and `abode_security_schedules` storage files once multi-account has shipped stable", pointing to the Migrations section of `features/multi-account/README.md`.
+- [x] `README.md`: a short "Multiple Abode accounts" section. Add each account through Add integration; actions can target several panels; services take `config_entry_id` when more than one account is configured.
+- [x] `docs/configuration.md`: the same in more detail, plus that snapshot retention is a shared setting on the Cameras tab.
+- [x] `docs/notifications.md`: a section advising one place per rule. Don't recreate an automation that already exists in the Abode app as an integration action, since both would fire.
+- [x] `docs/ARCHITECTURE.md`: final sweep. No text may describe a single entry, domain-scoped per-account state, or `single_config_entry`.
+- [x] `features/pending.md`: add "Delete legacy `abode_security_actions` and `abode_security_schedules` storage files once multi-account has shipped stable", pointing to the Migrations section of `features/multi-account/README.md`.
 - [ ] Set every phase file's and the README's `status` to `done`.
 
 ### Sub-Phase C: First beta
