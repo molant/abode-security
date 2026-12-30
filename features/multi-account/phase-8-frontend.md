@@ -108,19 +108,19 @@ custom_components/abode_security/www/abode-security-panel.js  # update (ALREADY 
 >
 > Both kinds go back unchanged on save, in their stored positions relative to each other. Building the payload only from checked cards loses them.
 
-- [ ] Step 1, Sensors: the existing search list, with a source tag per sensor showing its `source` (Sub-Phase A). The selection rules don't change.
-- [ ] Step 2, Panels to trigger: one `target-card` per loaded account, containing a checkbox (with a `<label>`), an alarm radio group (Panic, Silent panic, Medical, Event only), and "Only when <title> is in" mode toggles (Standby / Home / Away as `<button aria-pressed>`). A card's controls are disabled while its checkbox is off.
-- [ ] Validation, shown inline with `role="alert"`: at least one card checked; every checked card has at least one mode. The save payload is one target per checked card plus the preserved extra targets.
-- [ ] With one account the step shows one card, checked by default for new actions.
-- [ ] Remove the old modes checkboxes and the single alarm radio group. They are replaced, not kept beside the cards.
-- [ ] Reuse `form-controls.ts` where it already has the control, instead of new styles.
+- [x] Step 1, Sensors: the existing search list, with a source tag per sensor showing its `source` (Sub-Phase A). The selection rules don't change.
+- [x] Step 2, Panels to trigger: one `target-card` per loaded account, containing a checkbox (with a `<label>`), an alarm radio group (Panic, Silent panic, Medical, Event only), and "Only when <title> is in" mode toggles (Standby / Home / Away as `<button aria-pressed>`). A card's controls are disabled while its checkbox is off.
+- [x] Validation, shown inline with `role="alert"`: at least one card checked; every checked card has at least one mode. The save payload is one target per checked card plus the preserved extra targets.
+- [x] With one account the step shows one card, checked by default for new actions.
+- [x] Remove the old modes checkboxes and the single alarm radio group. They are replaced, not kept beside the cards.
+- [x] Reuse `form-controls.ts` where it already has the control, instead of new styles.
 
 #### Tests (`target-card.test.ts`, editor tests)
-- [ ] Checking B's card, choosing Silent panic and Away, then saving sends `targets` containing `{B, "SILENT_PANIC", ["away"]}`.
-- [ ] A checked card with no mode blocks save and shows the alert.
-- [ ] Editing an action with two targets on A (Panic, Medical) keeps both in the payload after changing the name only.
-- [ ] Editing an action with a target on an entry id that `accounts/list` doesn't return (or returns with `loaded: false`) keeps that target in the payload after changing the name only.
-- [ ] Keyboard: every control in a card is reachable with Tab, and mode toggles flip with Space (`sendKeys`).
+- [x] Checking B's card, choosing Silent panic and Away, then saving sends `targets` containing `{B, "SILENT_PANIC", ["away"]}`.
+- [x] A checked card with no mode blocks save and shows the alert.
+- [x] Editing an action with two targets on A (Panic, Medical) keeps both in the payload after changing the name only.
+- [x] Editing an action with a target on an entry id that `accounts/list` doesn't return (or returns with `loaded: false`) keeps that target in the payload after changing the name only.
+- [x] Keyboard: every control in a card is reachable with Tab, and mode toggles flip with Space (`sendKeys`).
 
 ### Sub-Phase E: Cameras tab retention field
 

@@ -108,6 +108,9 @@ export interface AbodeAction {
   last_outcome?: AlarmOutcome | null;
 }
 
+// Mirrors the backend's MAX_TARGETS (const.py).
+export const MAX_TARGETS = 8;
+
 export const ALARM_LABELS: Record<AlarmType, string> = {
   PANIC: 'Panic',
   SILENT_PANIC: 'Silent panic',
@@ -199,15 +202,6 @@ export const SENSOR_CATEGORIES = [
   'other',
 ] as const;
 export type SensorCategory = (typeof SENSOR_CATEGORIES)[number];
-
-export interface AlarmEntity {
-  entity_id: string;
-  name: string;
-  // Lower-case, e.g. "panic".
-  type: string;
-  config_entry_id: string;
-  account_title: string;
-}
 
 export interface AbodeCamera {
   entity_id: string;

@@ -257,6 +257,7 @@ describe('ActionsTab', () => {
 
       const editor = el.shadowRoot?.querySelector('abode-action-editor');
       expect(editor).to.exist;
+      expect(editor?.accounts.map((a) => a.config_entry_id)).to.deep.equal(['entry-1']);
     });
 
     it('shows delete confirmation dialog', async () => {

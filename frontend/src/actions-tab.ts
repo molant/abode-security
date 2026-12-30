@@ -713,6 +713,7 @@ export class ActionsTab extends LitElement {
             <abode-action-editor
               .hass=${this.hass}
               .action=${this._editingAction}
+              .accounts=${this.accounts ?? []}
               @save=${this._handleSave}
               @cancel=${this._closeEditor}
             ></abode-action-editor>
