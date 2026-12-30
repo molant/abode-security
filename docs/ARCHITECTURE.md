@@ -563,7 +563,7 @@ Two deliberate boundaries:
 An entry polls when its polling flag is set or its Enable Events option is off; otherwise it is event-driven.
 
 - **Polling** — `async_update()` on the entry's Polling Interval option, for devices and CMS settings
-- **Event-driven** — real-time via SocketIO; only CMS settings poll, on HA's default interval, with the option as their cache TTL
+- **Event-driven** — real-time via SocketIO; of the API reads, only CMS settings poll, on HA's default interval. Their switches share one cached response: each accepts it up to the option's age, except test mode, which accepts it up to the client's 300 s default, so another switch's read usually refreshes it sooner
 
 ## Unique Features
 
