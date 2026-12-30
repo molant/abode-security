@@ -17,7 +17,7 @@ Add the integration from **Settings → Devices & Services → Add Integration �
 After setup, open the integration's **Configure** dialog to tune:
 
 - **Polling Interval** (15–120 s, default 30) — how often to check for updates. Lower = more real-time but higher API load.
-- **Enable Events** (default on) — use event-based updates via SocketIO when available, reducing polling load.
+- **Enable Events** (default on) — use event-based updates via SocketIO, reducing polling load. When off, devices refresh at the Polling Interval instead: panel actions watching Abode sensors can run late or miss a brief change, the `abode_*` events stop, and manual alarm switches no longer follow alarms raised elsewhere.
 - **Retry Count** (1–5, default 3) — retries for failed API calls.
 - **Debug logging** — required to use `fire_test_notification` (see below).
 
