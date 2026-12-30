@@ -27,6 +27,8 @@ log = logging.getLogger(__name__)
 
 # One poll reads the CMS settings back to back, so 1 s covers it (see #328).
 CMS_SHARE_SECONDS = 1
+# How far a poll's timer, or the gap between a poll's own reads, drifts (#337).
+POLL_JITTER_SECONDS = 0.25
 
 
 # Keys whose values must never appear in DEBUG logs. Compared case-insensitively
@@ -904,7 +906,7 @@ class Client:
         return timeline_events
 
     async def get_test_mode(
-        self, ttl_seconds: int | None = 300, age_from_start: bool = False
+        self, ttl_seconds: int | None = 300, poll_interval: int | None = None
     ):
         """Get the current test mode status using unified CMS settings fetch.
 
@@ -915,7 +917,7 @@ class Client:
             raise Exception(errors.REQUEST)
 
         try:
-            cms_settings = await self.get_cms_settings(ttl_seconds, age_from_start)
+            cms_settings = await self.get_cms_settings(ttl_seconds, poll_interval)
             test_mode_active = cms_settings.get("testModeActive", False)
             log.info(
                 "Test mode is currently: %s",
@@ -954,7 +956,7 @@ class Client:
             raise
 
     async def get_cms_settings(
-        self, ttl_seconds: int | None = 300, age_from_start: bool = False
+        self, ttl_seconds: int | None = 300, poll_interval: int | None = None
     ):
         """Get all CMS settings from the panel.
 
@@ -967,9 +969,12 @@ class Client:
         - dispatchFire
         - dispatchMedical
 
-        age_from_start measures the cache's age from the start of its fetch
-        rather than the end, so a slow fetch does not delay the next one. A
-        fetch that just ended is still shared, even if it outlasted the TTL.
+        poll_interval, in polling mode, measures the cache's age from the start
+        of its fetch rather than the end, so a slow fetch does not delay the
+        next one. A fetch that just ended is still shared, even if it outlasted
+        the TTL, unless a new poll has begun since: it started about a whole
+        poll interval ago and the read comes too long after it ended to belong
+        to its poll (see #337). None means push mode.
         """
         # Lazily initialize a lock to dedupe concurrent fetches
         if self._cms_lock is None:
@@ -982,8 +987,18 @@ class Client:
                 now = datetime.now()
                 age = (now - self._cms_cache_time).total_seconds()
                 just_fetched = age < CMS_SHARE_SECONDS
-                if age_from_start:
+                if poll_interval:
+                    since_end = age
                     age = (now - self._cms_fetch_started).total_seconds()
+                    # HA gives no poll id. A poll's own reads arrive within
+                    # ms of its fetch ending; the next poll about an interval
+                    # after it started. Within the jitter of both it is
+                    # ambiguous: share rather than refetch for every switch.
+                    new_poll = (
+                        since_end >= POLL_JITTER_SECONDS
+                        and age >= poll_interval - POLL_JITTER_SECONDS
+                    )
+                    just_fetched = just_fetched and not new_poll
                 if age < ttl or just_fetched:
                     log.debug("Using cached CMS settings (age=%.1fs)", age)
                     return self._cms_cache

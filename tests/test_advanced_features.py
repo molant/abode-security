@@ -352,7 +352,7 @@ async def test_batch_read_devices() -> None:
 
 
 def _client_with_cms_latency(
-    freezer: FrozenDateTimeFactory, latency: int
+    freezer: FrozenDateTimeFactory, latency: float
 ) -> tuple[Client, AsyncMock]:
     """Return a client whose CMS settings fetch takes `latency` seconds."""
     client = Client("user@email.com", "password", False, False, False)
@@ -368,10 +368,11 @@ def _client_with_cms_latency(
 
 
 @pytest.mark.parametrize(
-    ("interval", "latency"), [(15, 2), (15, 9), (15, 12), (30, 2), (120, 2)]
+    ("interval", "latency"),
+    [(15, 2), (15, 9), (15, 12), (15, 14.5), (30, 2), (120, 2)],
 )
 async def test_cms_settings_fetched_once_per_poll_in_polling_mode(
-    freezer: FrozenDateTimeFactory, interval: int, latency: int
+    freezer: FrozenDateTimeFactory, interval: int, latency: float
 ) -> None:
     """Each poll fetches the CMS settings once, shared by all its switches."""
     client, fetch = _client_with_cms_latency(freezer, latency)
@@ -383,6 +384,53 @@ async def test_cms_settings_fetched_once_per_poll_in_polling_mode(
         await system.get_test_mode()
         assert fetch.await_count == poll
         freezer.tick(interval - latency)
+
+
+async def test_cms_fetch_longer_than_interval_is_shared_by_its_poll(
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A fetch that overruns the interval still serves its whole poll."""
+    client, fetch = _client_with_cms_latency(freezer, 16)
+    system = AbodeSystem(abode=client, polling=True, polling_interval=15)
+
+    for poll in range(1, 3):
+        await system.get_monitoring_active()
+        await system.get_send_media()
+        await system.get_test_mode()
+        assert fetch.await_count == poll
+        # HA skips the overlapped poll at 15 s; the next one runs at 30 s.
+        freezer.tick(14)
+
+
+@pytest.mark.parametrize("jitter", [-0.1, 0, 0.1])
+async def test_cms_next_poll_fetches_despite_timer_jitter(
+    freezer: FrozenDateTimeFactory, jitter: float
+) -> None:
+    """A poll arriving slightly early or late after a long fetch still fetches."""
+    client, fetch = _client_with_cms_latency(freezer, 14.5)
+    system = AbodeSystem(abode=client, polling=True, polling_interval=15)
+
+    for poll in range(1, 4):
+        await system.get_monitoring_active()
+        await system.get_send_media()
+        assert fetch.await_count == poll
+        freezer.tick(0.5 + jitter)
+
+
+@pytest.mark.parametrize("latency", [14.74, 14.9])
+async def test_cms_fetch_near_the_interval_serves_its_whole_poll(
+    freezer: FrozenDateTimeFactory, latency: float
+) -> None:
+    """A poll's own reads share its fetch, even a few ms apart near the boundary."""
+    client, fetch = _client_with_cms_latency(freezer, latency)
+    system = AbodeSystem(abode=client, polling=True, polling_interval=15)
+
+    await system.get_monitoring_active()
+    freezer.tick(0.02)
+    await system.get_send_media()
+    freezer.tick(0.02)
+    await system.get_test_mode()
+    assert fetch.await_count == 1
 
 
 async def test_test_mode_alone_is_fetched_every_poll_in_polling_mode(
