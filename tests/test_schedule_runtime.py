@@ -22,10 +22,11 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import Context, CoreState, HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
-from pytest_homeassistant.common import async_fire_time_changed
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.abode_security.const import (
     CONTEXT_ID_PREFIX,
+    DOMAIN,
     EVENT_SCHEDULE_FAILED,
     EVENT_SCHEDULE_FIRED,
     EVENT_SCHEDULE_SKIPPED,
@@ -48,7 +49,7 @@ from custom_components.abode_security.scheduling.models import (
 from custom_components.abode_security.scheduling.scheduler import CancelHandle
 from custom_components.abode_security.scheduling.state_machine import expected_disarm_at
 
-from .common import make_schedules_store
+from .common import make_schedules_store, register_abode_panel
 
 # ---------------------------------------------------------------------------
 # Helpers — event capture
@@ -232,8 +233,18 @@ async def manager(
     fake_scheduler: FakeScheduleClock,
     fake_mode_changer: FakeModeChanger,
 ):
-    store = make_schedules_store(hass)
-    mgr = ScheduleManager(hass, store, fake_clock, fake_scheduler, fake_mode_changer)
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+    register_abode_panel(hass, entry, _PANEL)
+    store = make_schedules_store(hass, entry.entry_id)
+    mgr = ScheduleManager(
+        hass,
+        store,
+        fake_clock,
+        fake_scheduler,
+        fake_mode_changer,
+        entry_id=entry.entry_id,
+    )
     await store.async_load()  # load empty store; skip full async_setup
     yield mgr
     await mgr.async_shutdown()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.abode_security.const import CONTEXT_ID_PREFIX, DOMAIN
 from custom_components.abode_security.scheduling.mode_changer import (
@@ -13,10 +14,21 @@ from custom_components.abode_security.scheduling.mode_changer import (
 )
 from custom_components.abode_security.scheduling.models import ChangeSource
 
+from .common import register_abode_panel
+
 
 @pytest.fixture
-def mode_changer(hass):
-    return HAModeChanger(hass)
+def abode_entry(hass):
+    """The account whose panel is alarm_control_panel.abode_alarm."""
+    entry = MockConfigEntry(domain=DOMAIN)
+    entry.add_to_hass(hass)
+    register_abode_panel(hass, entry)
+    return entry
+
+
+@pytest.fixture
+def mode_changer(hass, abode_entry):
+    return HAModeChanger(hass, abode_entry.entry_id)
 
 
 @pytest.mark.usefixtures("mock_abode")
@@ -189,7 +201,7 @@ class TestHAModeChanger:
         assert calls[0].context.id.startswith(f"{CONTEXT_ID_PREFIX}{pair_id}_")
 
     async def test_set_mode_resolves_renamed_panel_via_registry(
-        self, hass, mode_changer
+        self, hass, mode_changer, abode_entry
     ) -> None:
         """Renamed alarm panel (non-prefix entity_id) still resolves via entity registry."""
         registry = er.async_get(hass)
@@ -198,6 +210,7 @@ class TestHAModeChanger:
             platform=DOMAIN,
             unique_id="abode-test-uid",
             suggested_object_id="house",
+            config_entry=abode_entry,
         )
         hass.states.async_set("alarm_control_panel.house", "disarmed")
         calls = []
@@ -213,3 +226,28 @@ class TestHAModeChanger:
 
         assert len(calls) == 1
         assert calls[0].data["entity_id"] == "alarm_control_panel.house"
+
+    @pytest.mark.usefixtures("abode_entry")
+    async def test_set_mode_targets_its_own_accounts_panel(self, hass) -> None:
+        """B's changer calls B's panel although A's panel is registered first."""
+        other = MockConfigEntry(domain=DOMAIN)
+        other.add_to_hass(hass)
+        register_abode_panel(hass, other, "alarm_control_panel.abode_alarm_b")
+        hass.states.async_set("alarm_control_panel.abode_alarm", "disarmed")
+        hass.states.async_set("alarm_control_panel.abode_alarm_b", "disarmed")
+        calls = []
+
+        async def mock_service(call):
+            calls.append(call)
+
+        hass.services.async_register(
+            "alarm_control_panel", "alarm_arm_home", mock_service
+        )
+
+        await HAModeChanger(hass, entry_id=other.entry_id).async_set_mode(
+            "home", ChangeSource.USER_WS
+        )
+
+        assert [c.data["entity_id"] for c in calls] == [
+            "alarm_control_panel.abode_alarm_b"
+        ]

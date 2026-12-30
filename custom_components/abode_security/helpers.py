@@ -6,6 +6,7 @@ import math
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 
@@ -72,12 +73,40 @@ def sole_loaded_system(hass: HomeAssistant) -> AbodeSystem | None:
     return None
 
 
-def find_abode_alarm_panel(hass: HomeAssistant) -> State | None:
+def loaded_abode_entries(hass: HomeAssistant) -> list[ConfigEntry]:
+    """Return every abode_security entry whose state is LOADED."""
+    entries: list[ConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)
+    return entries
+
+
+def resolve_entry(hass: HomeAssistant, entry_id: str | None) -> ConfigEntry | None:
+    """Return the loaded abode_security entry a request addresses, or None.
+
+    Given an id: that entry if it is ours and loaded. Given None: the sole
+    loaded entry, else None for both zero and several; callers that must tell
+    those apart check ``len(loaded_abode_entries(hass))``.
+    """
+    if entry_id is None:
+        entries = loaded_abode_entries(hass)
+        return entries[0] if len(entries) == 1 else None
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None or entry.domain != DOMAIN:
+        return None
+    return entry if entry.state is ConfigEntryState.LOADED else None
+
+
+def find_abode_alarm_panel(
+    hass: HomeAssistant, entry_id: str | None = None
+) -> State | None:
     """Return the State of the Abode alarm_control_panel, or None.
 
-    Resolves via the entity registry first (matches platform=DOMAIN
-    + domain="alarm_control_panel"), so a user-renamed entity_id still
-    resolves correctly.
+    With ``entry_id``, only the panel registered to that config entry, and no
+    entity_id fallback: the prefix scan cannot tell accounts apart, and arming
+    the wrong base unit is worse than finding no panel.
+
+    Without it, resolves via the entity registry first (matches
+    platform=DOMAIN + domain="alarm_control_panel"), so a user-renamed
+    entity_id still resolves correctly.
 
     Falls back to a `state.entity_id.startswith("alarm_control_panel.abode")`
     scan for two cases:
@@ -86,12 +115,18 @@ def find_abode_alarm_panel(hass: HomeAssistant) -> State | None:
       2. Test scenarios that set states directly via `hass.states.async_set`
          without going through the entity registry.
 
-    Both `websocket_api` (modes/list, modes/set) and `action_trigger` use
-    this helper to resolve the panel — keeping the lookup in one place
-    eliminates the prefix-match drift that was previously duplicated
-    between the two modules (#44).
+    Callers still without an id: `websocket_api` `modes/list` and
+    `action_trigger`; #325 scopes both.
     """
     registry = er.async_get(hass)
+    if entry_id is not None:
+        for entry in er.async_entries_for_config_entry(registry, entry_id):
+            if entry.domain == "alarm_control_panel" and entry.platform == DOMAIN:
+                state = hass.states.get(entry.entity_id)
+                if state is not None:
+                    return state
+        return None
+
     for entry in registry.entities.values():
         if entry.domain == "alarm_control_panel" and entry.platform == DOMAIN:
             state = hass.states.get(entry.entity_id)
