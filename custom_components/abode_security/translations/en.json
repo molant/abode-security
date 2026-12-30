@@ -71,7 +71,7 @@
     },
     "action_untriggerable_alarm": {
       "title": "Abode Security: an action targets an alarm that cannot be triggered",
-      "description": "These actions point at an alarm that cannot be raised, so they will fail every time they fire: {actions}. Either the target is an alarm type Abode refuses to raise on request \u2014 it only accepts Panic, Silent Panic, and Medical as manually triggered alarms, while CO, Smoke, Smoke CO, and Burglar are inbound classifications reported by sensors \u2014 or it is not a switch at all, so there is nothing for the action to turn on. Edit each action in the Actions panel and pick a supported alarm."
+      "description": "These actions point at an alarm that cannot be raised, so they will fail every time they fire: {actions}. Each target is listed as account id:alarm type. Either that Abode account is no longer configured, or it has no enabled manual alarm switch of that type, because the switch entity was disabled or removed. Re-enable the switch under Settings \u2192 Entities, or edit each action in the Actions panel and pick an alarm that exists."
     }
   },
   "services": {

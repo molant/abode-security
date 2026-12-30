@@ -63,6 +63,46 @@ def register_abode_panel(
     assert registered.entity_id == entity_id
 
 
+def register_alarm_switch(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    alarm_type: str = "PANIC",
+    entity_id: str | None = None,
+    unique_id_prefix: str | None = None,
+) -> str:
+    """Register ``entry``'s manual-alarm switch of ``alarm_type``; return its id.
+
+    The unique_id prefix defaults to the entry id so two entries never collide.
+    """
+    prefix = unique_id_prefix or entry.entry_id
+    object_id = (
+        entity_id.split(".", 1)[1]
+        if entity_id
+        else f"{prefix}_{alarm_type.lower()}_alarm"
+    )
+    registered = er.async_get(hass).async_get_or_create(
+        domain="switch",
+        platform=DOMAIN,
+        unique_id=f"{prefix}-manual-alarm-{alarm_type.lower()}",
+        suggested_object_id=object_id,
+        config_entry=entry,
+    )
+    if entity_id is not None:
+        assert registered.entity_id == entity_id
+    return registered.entity_id
+
+
+def target(
+    entry_id: str, alarm_type: str | None = "PANIC", modes: list[str] | None = None
+) -> dict[str, Any]:
+    """Build an action target dict as the WebSocket API and manager take it."""
+    return {
+        "config_entry_id": entry_id,
+        "alarm_type": alarm_type,
+        "modes": modes if modes is not None else ["away"],
+    }
+
+
 def install_loaded_entry(
     hass: HomeAssistant,
     *,

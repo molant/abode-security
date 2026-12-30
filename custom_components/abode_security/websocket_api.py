@@ -27,10 +27,11 @@ from .action_manager import (
     VALID_MODES,
 )
 from .config_store import MAX_SNAPSHOT_RETENTION_DAYS, MIN_SNAPSHOT_RETENTION_DAYS
-from .const import CONF_DEBUG_LOGGING, DOMAIN, TRIGGERABLE_ALARM_TYPES
+from .const import CONF_DEBUG_LOGGING, DOMAIN, MAX_TARGETS, TRIGGERABLE_ALARM_TYPES
 from .helpers import (
     ENTRY_ID,
     MANUAL_ALARM_UNIQUE_ID_MARKER,
+    alarm_switch_entity_id,
     find_abode_alarm_panel,
     loaded_abode_entries,
     resolve_ws_entry,
@@ -53,7 +54,23 @@ from .websocket_schedules import (
 # deployment has well under 20 binary sensors and a handful of alarm switches);
 # raise them if a real user genuinely hits the ceiling.
 _MAX_SENSOR_ENTITY_IDS = 64
-_MAX_ALARM_ENTITY_IDS = 16
+
+# Shape only; ActionManager rejects duplicate (account, alarm type) pairs and
+# alarms that do not resolve, as `validation_error`.
+_TARGETS_SCHEMA = vol.All(
+    [
+        {
+            vol.Required("config_entry_id"): vol.All(str, vol.Length(min=1)),
+            vol.Required("alarm_type"): vol.Any(
+                None, vol.In(sorted(TRIGGERABLE_ALARM_TYPES))
+            ),
+            vol.Required("modes"): vol.All(
+                [vol.In(VALID_MODES)], vol.Length(min=1, max=len(VALID_MODES))
+            ),
+        }
+    ],
+    vol.Length(min=1, max=MAX_TARGETS),
+)
 
 # Curated mapping from camera-style `translation_key`s (UniFi Protect, Reolink,
 # and similar) to a stable "semantic category" used by the picker. Entities in
@@ -352,20 +369,11 @@ async def websocket_actions_get(
         # ActionManager._validate_action so the WS error code stays
         # `validation_error` rather than `invalid_format` (#102).
         vol.Required("name"): vol.All(str, vol.Length(max=MAX_NAME_LENGTH)),
-        vol.Required("modes"): vol.All(
-            [vol.In(VALID_MODES)],
-            vol.Length(min=1, max=len(VALID_MODES)),
-        ),
         vol.Required("sensor_entity_ids"): vol.All(
             [cv.entity_id],
             vol.Length(min=1, max=_MAX_SENSOR_ENTITY_IDS),
         ),
-        # Empty alarm_entity_ids is allowed: notification-only actions fire the
-        # event without arming any switch.
-        vol.Required("alarm_entity_ids"): vol.All(
-            [cv.entity_id],
-            vol.Length(min=0, max=_MAX_ALARM_ENTITY_IDS),
-        ),
+        vol.Required("targets"): _TARGETS_SCHEMA,
         vol.Optional("delay_seconds", default=0): vol.All(
             _non_bool_int, vol.Range(min=0, max=MAX_DELAY_SECONDS)
         ),
@@ -388,9 +396,8 @@ async def websocket_actions_create(
     try:
         action = await action_manager.async_create(
             name=msg["name"],
-            modes=msg["modes"],
             sensor_entity_ids=msg["sensor_entity_ids"],
-            alarm_entity_ids=msg["alarm_entity_ids"],
+            targets=msg["targets"],
             delay_seconds=msg.get("delay_seconds", 0),
             enabled=msg.get("enabled", True),
         )
@@ -408,18 +415,11 @@ async def websocket_actions_create(
         # is checked at the manager level so the error code is
         # `validation_error` (#102).
         vol.Optional("name"): vol.All(str, vol.Length(max=MAX_NAME_LENGTH)),
-        vol.Optional("modes"): vol.All(
-            [vol.In(VALID_MODES)],
-            vol.Length(min=1, max=len(VALID_MODES)),
-        ),
         vol.Optional("sensor_entity_ids"): vol.All(
             [cv.entity_id],
             vol.Length(min=1, max=_MAX_SENSOR_ENTITY_IDS),
         ),
-        vol.Optional("alarm_entity_ids"): vol.All(
-            [cv.entity_id],
-            vol.Length(min=0, max=_MAX_ALARM_ENTITY_IDS),
-        ),
+        vol.Optional("targets"): _TARGETS_SCHEMA,
         vol.Optional("delay_seconds"): vol.All(
             _non_bool_int, vol.Range(min=0, max=MAX_DELAY_SECONDS)
         ),
@@ -445,9 +445,8 @@ async def websocket_actions_update(
     update_fields = {}
     for field in [
         "name",
-        "modes",
         "sensor_entity_ids",
-        "alarm_entity_ids",
+        "targets",
         "delay_seconds",
         "enabled",
     ]:
@@ -573,7 +572,16 @@ async def websocket_actions_test(
 
     alarms_triggered: list[str] = []
     alarms_failed: dict[str, str] = {}
-    for alarm_entity_id in action.alarm_entity_ids:
+    # Every alarm target fires, whatever its panel's mode.
+    for target in action.targets:
+        if target.alarm_type is None:
+            continue
+        alarm_entity_id = alarm_switch_entity_id(
+            hass, target.config_entry_id, target.alarm_type
+        )
+        if alarm_entity_id is None:
+            alarms_failed[target.label] = "switch_not_found"
+            continue
         failure = await coordinator.async_arm_alarm(alarm_entity_id, action.name)
         if failure is None:
             alarms_triggered.append(alarm_entity_id)
@@ -700,14 +708,13 @@ async def websocket_modes_list(
             mode_id, {"name": mode_id.title(), "icon": "mdi:help"}
         )
 
-        action_count = sum(
-            1 for action in all_actions if action.enabled and mode_id in action.modes
-        )
-        disabled_action_count = sum(
-            1
+        in_mode = [
+            action
             for action in all_actions
-            if not action.enabled and mode_id in action.modes
-        )
+            if any(mode_id in target.modes for target in action.targets)
+        ]
+        action_count = sum(1 for action in in_mode if action.enabled)
+        disabled_action_count = len(in_mode) - action_count
 
         modes.append(
             {
