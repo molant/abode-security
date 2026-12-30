@@ -136,6 +136,7 @@ class Client:
         auto_login=False,
         get_devices=False,
         get_automations=False,
+        retry_count=3,
     ):
         self._session = None
         self._token = None
@@ -144,6 +145,7 @@ class Client:
         self._user = None
         self._username = username
         self._password = password
+        self._retry_count = max(0, retry_count)
 
         self._event_controller = EventController(self)
 
@@ -1188,8 +1190,7 @@ class Client:
         Raises:
             Exception: If all retries are exhausted or authentication fails
         """
-        # Retry configuration
-        max_attempts = 3
+        max_attempts = self._retry_count + 1
         retry_delay = 1  # seconds (for generic network retries)
 
         for attempt in range(max_attempts):
