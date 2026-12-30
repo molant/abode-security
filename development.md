@@ -485,7 +485,7 @@ ls -lh custom_components/abode_security/www/
 
 **Common issues**:
 - Rollup not watching: Restart `npm run watch`
-- Browser cache: Hard refresh (Ctrl+Shift+R)
+- Browser cache: the panel URL carries a hash of the bundle, read once at startup. Hard refresh (Ctrl+Shift+R), or restart Home Assistant and reload the page
 - Wrong file path: Check rollup.config.js output path
 
 **Solution**:

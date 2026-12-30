@@ -4,6 +4,7 @@ import asyncio
 import logging
 from datetime import timedelta
 from http import HTTPStatus
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
@@ -38,6 +39,7 @@ from custom_components.abode_security.const import (
     CONF_POLLING,
     CONF_POLLING_INTERVAL,
     CONF_RETRY_COUNT,
+    DATA_FRONTEND_REGISTERED,
     DEFAULT_ENABLE_EVENTS,
     DEFAULT_RETRY_COUNT,
     DEFAULT_SNAPSHOT_RETENTION_DAYS,
@@ -214,6 +216,35 @@ async def test_frontend_registered_once_across_reload(
     assert mock_entry.state is ConfigEntryState.LOADED
     register_panel.assert_called_once()
     hass.http.async_register_static_paths.assert_awaited_once()
+
+
+async def test_panel_url_changes_with_the_bundle(
+    hass: HomeAssistant, tmp_path: Path
+) -> None:
+    """Browsers cache the bundle by URL, so each build needs its own."""
+    bundle = tmp_path / "abode-security-panel.js"
+
+    async def registered_url(content: str) -> str:
+        bundle.write_text(content)
+        hass.data.pop(DATA_FRONTEND_REGISTERED, None)
+        hass.http = Mock(async_register_static_paths=AsyncMock())
+        with (
+            patch("custom_components.abode_security.PANEL_BUNDLE", bundle),
+            patch(
+                "homeassistant.components.frontend.async_register_built_in_panel"
+            ) as register_panel,
+        ):
+            await _async_register_frontend(hass)
+        config = register_panel.call_args.kwargs["config"]
+        return config["_panel_custom"]["module_url"]
+
+    old = await registered_url("old build")
+    new = await registered_url("new build")
+
+    assert URL(old).path == "/abode_security_panel/abode-security-panel.js"
+    assert URL(new).path == URL(old).path
+    assert new != old
+    assert await registered_url("old build") == old
 
 
 async def test_frontend_registration_concurrent_calls_register_once(

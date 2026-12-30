@@ -61,11 +61,6 @@ The frontend panel (`frontend/src/abode-panel.ts`) currently implements Actions 
 
 **Source**: Phase 5 of better-development
 
-- [ ] Cache busting with timestamped filenames (deferred for simplicity)
-  - Currently using fixed filename `abode-security-panel.js`
-  - Would require updating panel registration to use dynamic filename
-  - Could use a manifest file or HA's resource versioning
-
 - [ ] **Enable `@typescript-eslint/no-floating-promises`** (deferred from PR #30)
   - Would catch unhandled promise rejections in async event handlers and
     fire-and-forget calls. The codebase has ~10 intentional patterns
