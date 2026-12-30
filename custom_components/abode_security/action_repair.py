@@ -15,6 +15,7 @@ from .const import (
     DOMAIN,
     MAX_TARGETS,
     REPAIR_ISSUE_ACTION_ALARM_FAILED,
+    REPAIR_ISSUE_ACTION_NO_TARGETS,
     REPAIR_ISSUE_MIGRATION_ALARM_UNRESOLVED,
     REPAIR_ISSUE_MIGRATION_RECORDS_DROPPED,
     REPAIR_ISSUE_MIGRATION_TARGETS_TRUNCATED,
@@ -28,6 +29,34 @@ if TYPE_CHECKING:
 def _alarm_failed_issue_id(action_id: str) -> str:
     """Scope the issue to one action so several can be surfaced at once."""
     return f"{REPAIR_ISSUE_ACTION_ALARM_FAILED}_{action_id}"
+
+
+def _no_targets_issue_id(action_id: str) -> str:
+    return f"{REPAIR_ISSUE_ACTION_NO_TARGETS}_{action_id}"
+
+
+def async_raise_no_targets_issue(
+    hass: HomeAssistant, action_id: str, action_name: str
+) -> None:
+    """Report an action disabled because its every account was removed.
+
+    Persistent: it is raised once, at removal, and nothing re-raises it.
+    """
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        _no_targets_issue_id(action_id),
+        is_fixable=False,
+        is_persistent=True,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key=REPAIR_ISSUE_ACTION_NO_TARGETS,
+        translation_placeholders={"action_name": action_name},
+    )
+
+
+def async_clear_no_targets_issue(hass: HomeAssistant, action_id: str) -> None:
+    """Delete it once the action is deleted or given a target again."""
+    ir.async_delete_issue(hass, DOMAIN, _no_targets_issue_id(action_id))
 
 
 def async_raise_alarm_failed_issue(

@@ -69,6 +69,10 @@
       "title": "Abode Security: action '{action_name}' did not raise its alarm",
       "description": "The action '{action_name}' triggered, but the alarm it is configured to raise ({entities}) did not fire. Reason: {reason}. **No alarm was raised and your monitoring service was not contacted.** Open the Actions panel and check the alarm assigned to this action, then verify it with Abode Test Mode enabled."
     },
+    "action_no_targets": {
+      "title": "Abode Security: action '{action_name}' has no account left",
+      "description": "Every Abode account the action '{action_name}' acted on has been removed, so the action was disabled. Open it in the Actions panel and pick an account and alarm to enable it again, or delete it. This issue goes away when you do either."
+    },
     "action_untriggerable_alarm": {
       "title": "Abode Security: an action targets an alarm that cannot be triggered",
       "description": "These actions point at an alarm that cannot be raised, so they will fail every time they fire: {actions}. Each target is listed as account id:alarm type. Either that Abode account is no longer configured, or it has no enabled manual alarm switch of that type, because the switch entity was disabled or removed. Re-enable the switch under Settings \u2192 Entities, or edit each action in the Actions panel and pick an alarm that exists."

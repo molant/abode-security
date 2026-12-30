@@ -572,6 +572,27 @@ class TestWebSocketActionsAPI:
         assert not response["success"]
         assert response["error"]["code"] == "not_found"
 
+    async def test_ws_actions_toggle_refuses_an_action_with_no_targets(
+        self, hass, hass_ws_client
+    ) -> None:
+        """Its accounts were removed; enabling it is a validation error."""
+        manager = _get_manager(hass)
+        action = await manager.async_create(
+            name="Orphan",
+            sensor_entity_ids=["binary_sensor.door"],
+            targets=[_alarm_target(hass, ["home"])],
+        )
+        await manager.async_drop_entry_targets(action.targets[0].config_entry_id)
+
+        client = await hass_ws_client(hass)
+        await client.send_json(
+            {"id": 1, "type": "abode_security/actions/toggle", "action_id": action.id}
+        )
+        response = await client.receive_json()
+
+        assert not response["success"]
+        assert response["error"]["code"] == "validation_error"
+
     # --- Test Action (Manual Trigger) ---
 
     async def test_ws_actions_test_reports_failure_as_a_protocol_error(
