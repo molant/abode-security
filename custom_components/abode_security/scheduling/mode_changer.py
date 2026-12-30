@@ -47,8 +47,9 @@ class ModeChanger(Protocol):
 class HAModeChanger:
     """Production implementation that calls the alarm_control_panel domain."""
 
-    def __init__(self, hass: HomeAssistant) -> None:
+    def __init__(self, hass: HomeAssistant, entry_id: str) -> None:
         self._hass = hass
+        self._entry_id = entry_id
 
     def _build_context(
         self, source: ChangeSource, pair_id: str | None
@@ -79,7 +80,7 @@ class HAModeChanger:
         """
         if target not in VALID_MODES:
             raise ValueError(f"Invalid mode: {target!r}")
-        panel_state = find_abode_alarm_panel(self._hass)
+        panel_state = find_abode_alarm_panel(self._hass, self._entry_id)
         if panel_state is None:
             raise ModeChangeFailed("No Abode alarm_control_panel entity registered")
         ctx = self._build_context(source, pair_id)

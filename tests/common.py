@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -43,6 +44,23 @@ def make_schedules_store(
 ) -> SchedulesStore:
     """Build one account's SchedulesStore, by default with a fresh marker."""
     return SchedulesStore(hass, entry_id, migrations or MigrationsStore(hass))
+
+
+def register_abode_panel(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    entity_id: str = "alarm_control_panel.abode_alarm",
+) -> None:
+    """Register an Abode alarm panel entity that belongs to ``entry``."""
+    domain, object_id = entity_id.split(".", 1)
+    registered = er.async_get(hass).async_get_or_create(
+        domain=domain,
+        platform=DOMAIN,
+        unique_id=f"{entry.entry_id}-{object_id}",
+        suggested_object_id=object_id,
+        config_entry=entry,
+    )
+    assert registered.entity_id == entity_id
 
 
 def install_loaded_entry(

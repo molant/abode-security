@@ -5,14 +5,16 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from homeassistant.core import ServiceCall
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.abode_security.const import MAX_SCHEDULES
+from custom_components.abode_security.const import DOMAIN, MAX_SCHEDULES
 from custom_components.abode_security.scheduling.clock import HAClock
 from custom_components.abode_security.scheduling.manager import ScheduleManager
 from custom_components.abode_security.scheduling.mode_changer import HAModeChanger
 from custom_components.abode_security.scheduling.scheduler import HAScheduleClock
 
-from .common import make_schedules_store
+from .common import make_schedules_store, register_abode_panel
 
 
 @pytest.fixture
@@ -23,11 +25,56 @@ async def manager(hass):
         store,
         HAClock(hass),
         HAScheduleClock(hass),
-        HAModeChanger(hass),
+        HAModeChanger(hass, "test-entry"),
+        entry_id="test-entry",
     )
     await mgr.async_setup()
     yield mgr
     await mgr.async_shutdown()
+
+
+@pytest.mark.usefixtures("mock_abode")
+async def test_arm_edge_arms_only_its_own_accounts_panel(hass) -> None:
+    """Two accounts: B's arm edge calls B's panel, never A's."""
+    managers: list[ScheduleManager] = []
+    for object_id in ("abode_alarm", "abode_alarm_b"):
+        entry = MockConfigEntry(domain=DOMAIN)
+        entry.add_to_hass(hass)
+        register_abode_panel(hass, entry, f"alarm_control_panel.{object_id}")
+        hass.states.async_set(f"alarm_control_panel.{object_id}", "disarmed")
+        mgr = ScheduleManager(
+            hass,
+            make_schedules_store(hass, entry.entry_id),
+            HAClock(hass),
+            HAScheduleClock(hass),
+            HAModeChanger(hass, entry.entry_id),
+            entry_id=entry.entry_id,
+        )
+        await mgr.async_setup()
+        managers.append(mgr)
+    _mgr_a, mgr_b = managers
+    armed: list[str] = []
+
+    async def arm_home(call: ServiceCall) -> None:
+        entity_id = call.data["entity_id"]
+        armed.append(entity_id)
+        hass.states.async_set(entity_id, "armed_home")
+
+    hass.services.async_register("alarm_control_panel", "alarm_arm_home", arm_home)
+
+    try:
+        pair = await mgr_b.async_create(
+            weekdays=["mon"], arm_time="22:00", disarm_time="06:00"
+        )
+        await mgr_b.async_arm(pair.id)
+
+        assert armed == ["alarm_control_panel.abode_alarm_b"]
+        state_a = hass.states.get("alarm_control_panel.abode_alarm")
+        assert state_a is not None
+        assert state_a.state == "disarmed"
+    finally:
+        for mgr in managers:
+            await mgr.async_shutdown()
 
 
 @pytest.mark.usefixtures("mock_abode")
