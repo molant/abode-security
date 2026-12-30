@@ -149,21 +149,24 @@ be raised on request. `POST /integrations/v1/panel/alarm` rejects the other four
 This matches the official Abode Android app, whose manual-alarm screen only ever calls
 `triggerManualAlarm` with Panic / Silent Panic / Medical even though its `AlarmType` enum
 declares all seven. Turning on a non-triggerable switch raises `ServiceValidationError`
-before any request is made, `entities/alarms` omits them from the action picker, and
-`ActionManager.async_audit_alarm_targets()` raises a repair issue at startup for any stored
-action still pointing at one.
+before any request is made, and `entities/alarms` omits them from the action picker. A
+stored target naming one never loads: `ActionTarget.from_dict` rejects it and the record is
+dropped as corrupt, except during the one-time v1 import, which turns it into an event-only
+target and raises the unresolved-alarm repair issue. `ActionManager.async_audit_alarm_targets()`
+raises a repair issue at startup for a target whose account is gone or whose switch is
+missing or disabled.
 
-Those three narrow the ways a doomed action can be reached; `ActionManager._validate_action`
+Those checks narrow the ways a doomed action can be reached; `ActionManager._validate_action`
 closes the last one by refusing the write. `async_create` — and any `async_update` that
-supplies `alarm_entity_ids` — runs each target through
-`_alarm_target_failure_reason()` and raises `ValueError` (surfaced by the WebSocket layer as
-`validation_error`) when the target is a non-triggerable Abode alarm type or sits outside
-the `switch` domain. The same function backs the audit, so "what the panel refuses to
-store" and "what the audit flags" cannot drift apart.
+supplies `targets` — runs each target through `_alarm_target_failure_reason()` and raises
+`ValueError` (surfaced by the WebSocket layer as `validation_error`) when the target's
+account is not an `abode_security` config entry, or its alarm type has no registered,
+enabled manual-alarm switch on that account. The same function backs the audit, so "what
+the panel refuses to store" and "what the audit flags" cannot drift apart.
 
-An update that *doesn't* supply `alarm_entity_ids` skips that check on purpose: a bad record
+An update that *doesn't* supply `targets` skips that check on purpose: a bad record
 from a restored backup or a hand-edited storage file has to stay disableable and deletable,
-or the only way out would be editing `.storage/abode_security_actions.json`. The panel's
+or the only way out would be editing `.storage/abode_security_actions_v2`. The panel's
 enable/disable switch sends `enabled` alone and so keeps working; its *editor* always
 resends the targets, so saving from there requires picking a supported alarm first.
 Such records are deliberately **not** disabled at load either — a failing action still fires
@@ -242,22 +245,25 @@ handed-to-the-owner shape is the same behaviour with that class of bug made unre
 
 ### Actions system (`action_manager.py`, `action_trigger.py`)
 
-User-defined mappings from **sensor activation → event fire (and optionally an alarm trigger)**, gated by alarm mode.
+User-defined mappings from **sensor activation → event fire (and optionally alarm triggers)**, each target gated by its own account's alarm mode.
 
-- `ActionManager` — CRUD + persistence. Actions live in HA's `Store` API at `.storage/abode_security_actions.json`, keyed by UUID. In-memory cache during runtime.
-- `ActionTriggerCoordinator` — listens to `EVENT_STATE_CHANGED`, matches binary-sensor `off→on` transitions against enabled actions, applies per-sensor debounce (default 1.0 s) and per-action delay (0–60 s via `async_call_later`), then calls `switch.turn_on` on each configured alarm entity (zero or more — an empty `alarm_entity_ids` list makes the action notification-only) and fires `abode_security.action_triggered`.
+- **Model.** An action has 1–`MAX_TARGETS` (8) targets. A target is `(config_entry_id, alarm_type, modes)`: the account, the alarm to raise there (`PANIC`, `SILENT_PANIC`, `MEDICAL`, or `None` for event only) and the modes of *that account's* panel in which it fires. No two targets share an `(account, alarm_type)` pair. A disabled action may hold zero targets, which is what removing its last account leaves.
+- `ActionManager` — CRUD + persistence. Actions live in HA's `Store` API at `.storage/abode_security_actions_v2`, keyed by UUID, in the shared runtime (one store for every account). In-memory cache during runtime.
+- **Per-target gating.** `ActionTriggerCoordinator` listens to `EVENT_STATE_CHANGED` and matches binary-sensor `off→on` transitions against enabled actions. `matching_targets` reads each target's panel with `find_abode_alarm_panel(hass, target.config_entry_id)`; a target matches when that panel's mode is in its `modes`. An action with no matching target fires nothing, not even the event. Per-sensor debounce (default 1.0 s) and per-action delay (0–60 s via `async_call_later`) apply; after a delay the matches are recomputed, and only targets still matching run. Each matched target with an alarm resolves its switch with `alarm_switch_entity_id` and calls `switch.turn_on`; an unresolvable switch fails as `switch_not_found` under the target label `entry_id:ALARM_TYPE`.
+- **Account removal.** `async_remove_entry` drops that account's targets from every action, through the shared `ActionManager` or, for the last account, a temporary `ActionStore`. An action left with none is disabled and raises the persistent `action_no_targets_<id>` repair issue, cleared when the action is deleted or saved with a target.
+- **Legacy import.** The v1 file (`.storage/abode_security_actions`, `modes` + `alarm_entity_ids`) is imported once by `action_migration.py` under the `actions` migration marker, onto the account that creates the shared runtime, and is never written, so a downgrade still finds it. Each v1 alarm becomes a target on the account its switch belongs to; a notification-only action, or one whose alarms all fail to resolve, becomes one event-only target. Unresolved alarms, actions cut at `MAX_TARGETS` and unreadable records each raise a one-shot repair issue.
 - Trigger state (pending delays, debounce timestamps) is memory-only; lost on restart by design.
 - A debug-only `abode_security.fire_test_notification` service (gated by the `debug_logging` option) runs the snapshot + event-fire path for a chosen action and sensor without arming the panel — see [`docs/notifications.md`](./notifications.md).
 
-The `abode_security.action_triggered` event payload carries 19 keys: the original 7 (`action_id`, `action_name`, `triggered_by`, `mode`, `alarms_triggered`, `alarms_failed`, `timestamp`), 6 sensor-context keys (`sensor_friendly_name`, `sensor_device_class`, `previous_state`, `new_state`, `sensor_area_id`, `sensor_area_name`), 3 snapshot keys (`camera_entity_id`, `snapshot_path`, `snapshot_error`), and 3 outcome keys (`alarm_outcome`, `alarm_failures`, `severity`). Context is captured at the moment of the `off→on` transition — not re-read at execute time — so delayed actions carry the state that caused the trigger rather than the current state.
+The `abode_security.action_triggered` event payload carries 20 keys: the original 7 (`action_id`, `action_name`, `triggered_by`, `mode`, `alarms_triggered`, `alarms_failed`, `timestamp`), 6 sensor-context keys (`sensor_friendly_name`, `sensor_device_class`, `previous_state`, `new_state`, `sensor_area_id`, `sensor_area_name`), 3 snapshot keys (`camera_entity_id`, `snapshot_path`, `snapshot_error`), 3 outcome keys (`alarm_outcome`, `alarm_failures`, `severity`), and the per-target `targets` list ([notifications.md](./notifications.md#targets--what-each-account-did) has the rules). Context is captured at the moment of the `off→on` transition — not re-read at execute time — so delayed actions carry the state that caused the trigger rather than the current state.
 
-`alarm_outcome` (`armed` / `partial` / `failed` / `none`) and `severity` (`critical` / `high` / `normal`) exist because `alarms_triggered` and `alarms_failed` shipped from the start and nothing ever read them: an action whose alarm was rejected by the API produced a notification identical to a successful one. Severity is computed in the integration (`action_trigger._severity`) rather than in the blueprint so custom automations escalate the same way, and a *failed* alarm is rated `critical` — the user believes monitoring was contacted when it was not. `_execute_action` also verifies rather than assumes, but only *before* the call: `async_arm_alarm` checks the target entity is in the `switch` domain, exists, and is available, because HA drops out-of-domain, missing, and unavailable entities from an entity service call and only logs it (`helpers/service.py`), and Abode entities go unavailable whenever the SocketIO stream drops. (The domain check matters because `cv.entity_id` on the WebSocket schemas validates the `domain.object_id` *format* only — a stored action naming `light.porch` would otherwise pass every guard and be recorded as armed.) A returning service call is then taken as success.
+`alarm_outcome` (`armed` / `partial` / `failed` / `none`) and `severity` (`critical` / `high` / `normal`) exist because `alarms_triggered` and `alarms_failed` shipped from the start and nothing ever read them: an action whose alarm was rejected by the API produced a notification identical to a successful one. Severity is computed in the integration (`action_trigger._severity`) rather than in the blueprint so custom automations escalate the same way, and a *failed* alarm is rated `critical` — the user believes monitoring was contacted when it was not. `_execute_action` also verifies rather than assumes, but only *before* the call: `async_arm_alarm` checks the target entity is in the `switch` domain, exists, and is available, because HA drops out-of-domain, missing, and unavailable entities from an entity service call and only logs it (`helpers/service.py`), and Abode entities go unavailable whenever the SocketIO stream drops. (Targets resolve to switches through the registry, so the domain check is defensive.) A returning service call is then taken as success.
 
 There is deliberately **no** post-call state check. Two were tried and both reported successfully raised alarms as failures: re-reading on/off races `_alarm_end_callback`, which clears `_attr_is_on` on every manual alarm switch; and re-reading availability is poisoned by `async_turn_on`'s own closing `async_write_ha_state()`, which stamps `unavailable` if availability flipped at any point during the call. That window was ~70 s wide until #194 moved the timeline lookup off this path and is now roughly one round-trip, but the race survives. The residual sub-millisecond window between the pre-check and HA's own filter errs toward `armed`, which is the correct direction against reporting a raised alarm as failed.
 
 Failures raise a per-action repair issue via `action_repair.py` and are persisted as `AbodeAction.last_outcome` so the Actions panel can badge them.
 
-When an action fires in `home` or `away` mode and the triggering binary_sensor shares an HA device (`device_id`) with a `camera.*` entity, `snapshot.py` captures a JPEG via the built-in `camera.snapshot` service and saves it under `/config/www/abode_security_snapshots/`. The `/local/abode_security_snapshots/<filename>` URL is exposed on the event as `snapshot_path`, making it directly usable as `data.image` in a mobile notification. Capture is bounded by a 3-second timeout; on failure the event still fires with `snapshot_path: null` and a short `snapshot_error` reason string. In `standby` mode, `camera_entity_id` is still resolved (so users can see the wiring) but no snapshot is taken.
+When an action fires with any matching target's panel in `home` or `away` and the triggering binary_sensor shares an HA device (`device_id`) with a `camera.*` entity, `snapshot.py` captures a JPEG via the built-in `camera.snapshot` service and saves it under `/config/www/abode_security_snapshots/`. The `/local/abode_security_snapshots/<filename>` URL is exposed on the event as `snapshot_path`, making it directly usable as `data.image` in a mobile notification. Capture is bounded by a 3-second timeout; on failure the event still fires with `snapshot_path: null` and a short `snapshot_error` reason string. When every matching target is in `standby`, `camera_entity_id` is still resolved (so users can see the wiring) but no snapshot is taken.
 
 ```mermaid
 flowchart LR
@@ -265,8 +271,8 @@ flowchart LR
     State[EVENT_STATE_CHANGED]
     Coord[ActionTriggerCoordinator]
     Mgr[ActionManager]
-    Store[(.storage/<br/>abode_security_actions.json)]
-    Alarm[switch.turn_on<br/>alarm entity]
+    Store[(.storage/<br/>abode_security_actions_v2)]
+    Alarm[switch.turn_on<br/>each matched target's alarm]
     Event[abode_security.<br/>action_triggered]
 
     Sensor --> State --> Coord
