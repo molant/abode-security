@@ -20,23 +20,25 @@ from .common import install_loaded_entry, make_schedules_store
 
 
 @pytest.fixture
-async def schedule_manager(hass):
-    store = make_schedules_store(hass)
+async def loaded_entry(hass):
+    return install_loaded_entry(hass)
+
+
+@pytest.fixture
+async def schedule_manager(hass, loaded_entry):
+    store = make_schedules_store(hass, loaded_entry.entry_id)
     mgr = ScheduleManager(
         hass,
         store,
         HAClock(hass),
         HAScheduleClock(hass),
-        HAModeChanger(hass),
+        HAModeChanger(hass, loaded_entry.entry_id),
+        entry_id=loaded_entry.entry_id,
     )
+    loaded_entry.runtime_data.schedule_manager = mgr
     await mgr.async_setup()
     yield mgr
     await mgr.async_shutdown()
-
-
-@pytest.fixture
-async def loaded_entry(hass, schedule_manager):
-    return install_loaded_entry(hass, schedule_manager=schedule_manager)
 
 
 @pytest.fixture

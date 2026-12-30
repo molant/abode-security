@@ -316,7 +316,7 @@ async def _async_build_schedule_stack(
 
     abode_system.clock = HAClock(hass)
     abode_system.schedule_clock = HAScheduleClock(hass)
-    abode_system.mode_changer = HAModeChanger(hass)
+    abode_system.mode_changer = HAModeChanger(hass, entry.entry_id)
 
     schedule_store = SchedulesStore(hass, entry.entry_id, shared.migrations)
     schedule_manager = ScheduleManager(
@@ -325,6 +325,7 @@ async def _async_build_schedule_stack(
         abode_system.clock,
         abode_system.schedule_clock,
         abode_system.mode_changer,
+        entry_id=entry.entry_id,
     )
     abode_system.schedule_manager = schedule_manager
     await schedule_manager.async_setup()

@@ -19,14 +19,15 @@ Phase 2 produced:
 | `SharedRuntime`, `DATA_SHARED`, `async_acquire_shared` / `async_release_shared` | `custom_components/abode_security/shared_runtime.py` | Shared objects live here. Never in `hass.data[DOMAIN][key]`. |
 | `AbodeSystem.schedule_manager`, `.mode_changer`, `.clock`, `.schedule_clock` | `models.py` | The per-account schedule stack, on `entry.runtime_data` |
 | `SchedulesStore(hass, entry_id, migrations)` | `scheduling/store.py` | Per-account storage key |
-| `_get_schedule_manager` / `_get_mode_changer` returning the sole loaded entry's object | `websocket_schedules.py`, `websocket_api.py` | This phase replaces that rule with `entry_id` |
+| `_get_schedule_manager` / `_get_mode_changer` returning the sole loaded entry's object through `helpers.sole_loaded_system` | `websocket_schedules.py`, `websocket_api.py`, `helpers.py` | This phase replaces that rule with `entry_id` and `resolve_entry`, and deletes `sole_loaded_system`. With two loaded entries those commands answer `not_ready` today (`test_list_not_ready_with_two_loaded_entries`); Sub-Phase B turns that into `entry_required`. |
+| `install_loaded_entry(hass, *, schedule_manager, mode_changer)` | `tests/common.py` | A LOADED `MockConfigEntry` whose `runtime_data` carries only the schedule stack. Create the entry first, then build the manager with its `entry_id` and assign it to `entry.runtime_data`. |
 
 If any of these is missing or has a different shape, Phase 2 is not done. Stop.
 
 Current state:
 - `helpers.find_abode_alarm_panel(hass)` returns the first `alarm_control_panel` registry entry with platform `abode_security`, falling back to scanning states whose entity_id starts with `alarm_control_panel.abode`. Callers: `action_trigger._get_current_mode`, `websocket_api` (`modes/list`), `scheduling/mode_changer.HAModeChanger.async_set_mode`, and `scheduling/manager.ScheduleManager._panel_entity_id` / `_panel_state`.
 - `ScheduleManager.__init__(hass, store, clock, scheduler_clock, mode_changer)`. Its own comment calls `_panel_entity_id` / `_panel_state` the "single read path; never call hass.states.get directly". Keep it that way.
-- Many existing tests create the panel only with `hass.states.async_set("alarm_control_panel.abode_…", …)` and no registry entry, relying on the prefix fallback: `test_mode_changer.py`, `test_schedule_runtime.py` (`_set_panel`), `test_schedule_integration.py`, `test_websocket_api.py`. The per-entry lookup below has no fallback, so those tests find no panel until they register one.
+- Many existing tests create the panel only with `hass.states.async_set("alarm_control_panel.abode_…", …)` and no registry entry, relying on the prefix fallback: `test_mode_changer.py`, `test_schedule_runtime.py` (`_set_panel`), `test_schedule_integration.py`, `test_websocket_api.py`. The per-entry lookup below has no fallback, so those tests find no panel until they register one. `test_schedule_manager.py` and `test_websocket_schedules.py` build `ScheduleManager` / `HAModeChanger` without a panel and only need the new `entry_id` argument.
 
 ## Structure
 
@@ -56,29 +57,29 @@ docs/ARCHITECTURE.md             # update (ALREADY EXISTS): panel lookup is per 
 
 ### Baseline Test Verification (before starting implementation)
 
-- [ ] `./scripts/check.sh` passes. Read the whole output.
-- [ ] `uv run pytest -m integration` with the mock server running. Note the baseline.
-- [ ] `cd frontend && npm test` passes.
+- [x] `./scripts/check.sh` passes. Read the whole output.
+- [x] `uv run pytest -m integration` with the mock server running. Note the baseline. (Baseline: 110 passed, 8 failed, all in `test_socketio_push.py`, with the mock server on a non-default port.)
+- [x] `cd frontend && npm test` passes.
 
 ### Sub-Phase A: Panel lookup by account
 
-- [ ] `find_abode_alarm_panel(hass, entry_id: str | None = None)`. When `entry_id` is given, return the state of the registry entry with domain `alarm_control_panel`, platform `DOMAIN` and `config_entry_id == entry_id`, or `None`. **No entity_id prefix fallback on that path**: the fallback cannot tell accounts apart, and a wrong panel is worse than no panel. With `entry_id=None`, behaviour is exactly as today; only `action_trigger` still uses it, and Phase 4 removes that.
-- [ ] `ScheduleManager(..., mode_changer, entry_id: str)`: keyword-only, required. `_panel_entity_id` and `_panel_state` pass it on. No other line of the manager changes.
-- [ ] `HAModeChanger(hass, entry_id: str)`: required, no default. `async_set_mode` passes it on. Never fall back to `find_abode_alarm_panel(hass)` without an id when `entry_id` is missing. That fallback would arm whichever panel the registry lists first.
-- [ ] `__init__.py` passes `entry.entry_id` to both.
-- [ ] `helpers.loaded_abode_entries(hass) -> list[ConfigEntry]`: every `abode_security` entry whose `state is ConfigEntryState.LOADED`.
-- [ ] `helpers.resolve_entry(hass, entry_id: str | None) -> ConfigEntry | None`: given an id, the `abode_security` entry with that id whose `state is ConfigEntryState.LOADED`, else `None`. Given `None`, the sole loaded `abode_security` entry, else `None` (zero or several). The WebSocket commands and Phase 5's services both use it. `resolve_entry(hass, None)` returns `None` both for zero and for several loaded entries. Callers that must tell those apart (`entry_required` vs `not_ready` below, `config_entry_required` vs `config_entry_not_loaded` in Phase 5) check `len(loaded_abode_entries(hass))`. Don't send one error for both cases.
-- [ ] `tests/common.py`: add `register_abode_panel(hass, entry: MockConfigEntry, entity_id: str = "alarm_control_panel.abode_alarm") -> None`, which creates the registry entry (domain `alarm_control_panel`, platform `DOMAIN`, `config_entry=entry`) with that entity_id. Port every test listed in Context to call it and pass `entry.entry_id` to `HAModeChanger` / `ScheduleManager`. Keep each test's assertion.
+- [x] `find_abode_alarm_panel(hass, entry_id: str | None = None)`. When `entry_id` is given, return the state of the registry entry with domain `alarm_control_panel`, platform `DOMAIN` and `config_entry_id == entry_id`, or `None`. **No entity_id prefix fallback on that path**: the fallback cannot tell accounts apart, and a wrong panel is worse than no panel. With `entry_id=None`, behaviour is exactly as today; only `action_trigger` still uses it, and Phase 4 removes that.
+- [x] `ScheduleManager(..., mode_changer, entry_id: str)`: keyword-only, required. `_panel_entity_id` and `_panel_state` pass it on. No other line of the manager changes.
+- [x] `HAModeChanger(hass, entry_id: str)`: required, no default. `async_set_mode` passes it on. Never fall back to `find_abode_alarm_panel(hass)` without an id when `entry_id` is missing. That fallback would arm whichever panel the registry lists first.
+- [x] `__init__.py` passes `entry.entry_id` to both.
+- [x] `helpers.loaded_abode_entries(hass) -> list[ConfigEntry]`: every `abode_security` entry whose `state is ConfigEntryState.LOADED`.
+- [x] `helpers.resolve_entry(hass, entry_id: str | None) -> ConfigEntry | None`: given an id, the `abode_security` entry with that id whose `state is ConfigEntryState.LOADED`, else `None`. Given `None`, the sole loaded `abode_security` entry, else `None` (zero or several). The WebSocket commands and Phase 5's services both use it. `resolve_entry(hass, None)` returns `None` both for zero and for several loaded entries. Callers that must tell those apart (`entry_required` vs `not_ready` below, `config_entry_required` vs `config_entry_not_loaded` in Phase 5) check `len(loaded_abode_entries(hass))`. Don't send one error for both cases.
+- [x] `tests/common.py`: add `register_abode_panel(hass, entry: MockConfigEntry, entity_id: str = "alarm_control_panel.abode_alarm") -> None`, which creates the registry entry (domain `alarm_control_panel`, platform `DOMAIN`, `config_entry=entry`) with that entity_id. Port every test listed in Context to call it and pass `entry.entry_id` to `HAModeChanger` / `ScheduleManager`. Keep each test's assertion.
 
 #### Tests (`tests/test_helpers.py` unless noted)
 
 To get a "loaded" entry without a real Abode login, use `MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED, ...)`, then `add_to_hass` and set `entry.runtime_data` by hand where the code under test reads it.
 
-- [ ] `resolve_entry`: an id of a loaded entry returns it; an id of a `SETUP_RETRY` entry returns `None`; `None` with one loaded entry returns it; `None` with two returns `None`.
-- [ ] `find_abode_alarm_panel(hass, entry_id=B)` returns B's panel when the registry holds panels for A and B, both named `alarm_control_panel.abode_alarm*`. With the prefix fallback still on that path, the test can return A's panel; that is what it checks.
-- [ ] `find_abode_alarm_panel(hass, entry_id=B)` returns `None` when only A's panel is registered.
-- [ ] `test_mode_changer.py`: `HAModeChanger(hass, entry_id=B).async_set_mode(...)` calls the service with B's panel entity_id while A's panel also exists.
-- [ ] `test_schedule_manager.py`: existing tests pass with `entry_id` added to the constructor in the fixture. Add one: two managers for A and B; B's arm edge calls the mode changer for B only.
+- [x] `resolve_entry`: an id of a loaded entry returns it; an id of a `SETUP_RETRY` entry returns `None`; `None` with one loaded entry returns it; `None` with two returns `None`.
+- [x] `find_abode_alarm_panel(hass, entry_id=B)` returns B's panel when the registry holds panels for A and B, both named `alarm_control_panel.abode_alarm*`. With the prefix fallback still on that path, the test can return A's panel; that is what it checks.
+- [x] `find_abode_alarm_panel(hass, entry_id=B)` returns `None` when only A's panel is registered.
+- [x] `test_mode_changer.py`: `HAModeChanger(hass, entry_id=B).async_set_mode(...)` calls the service with B's panel entity_id while A's panel also exists.
+- [x] `test_schedule_manager.py`: existing tests pass with `entry_id` added to the constructor in the fixture. Add one: two managers for A and B; B's arm edge calls the mode changer for B only.
 
 ### Sub-Phase B: WebSocket scoping
 

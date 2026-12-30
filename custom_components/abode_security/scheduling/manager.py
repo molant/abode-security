@@ -121,9 +121,12 @@ class ScheduleManager:
         clock: Clock,
         scheduler_clock: ScheduleClock,
         mode_changer: ModeChanger,
+        *,
+        entry_id: str,
     ) -> None:
         """Initialize the manager with injected dependencies."""
         self._hass = hass
+        self._entry_id = entry_id
         self._store = store
         self._clock = clock
         self._scheduler_clock = scheduler_clock
@@ -179,14 +182,14 @@ class ScheduleManager:
         """Return the alarm panel entity_id, or None if not registered."""
         from ..helpers import find_abode_alarm_panel
 
-        state = find_abode_alarm_panel(self._hass)
+        state = find_abode_alarm_panel(self._hass, self._entry_id)
         return state.entity_id if state is not None else None
 
     def _panel_state(self) -> str | None:
         """Return the current alarm panel state string, or None."""
         from ..helpers import find_abode_alarm_panel
 
-        state = find_abode_alarm_panel(self._hass)
+        state = find_abode_alarm_panel(self._hass, self._entry_id)
         return state.state if state is not None else None
 
     # ------------------------------------------------------------------
