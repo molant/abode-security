@@ -108,9 +108,26 @@ export interface AbodeAction {
   last_outcome?: AlarmOutcome | null;
 }
 
-// Every mode any of the action's targets fires in, in MODES order.
-export function actionModes(action: AbodeAction): Mode[] {
-  return MODES.filter((mode) => action.targets.some((t) => t.modes.includes(mode)));
+export const ALARM_LABELS: Record<AlarmType, string> = {
+  PANIC: 'Panic',
+  SILENT_PANIC: 'Silent panic',
+  MEDICAL: 'Medical',
+};
+
+export const MODE_LABELS: Record<Mode, string> = {
+  standby: 'Standby',
+  home: 'Home',
+  away: 'Away',
+};
+
+// "<alarm or Event only> · <modes>", the part of a target's label after
+// its account.
+export function targetSummary(target: ActionTarget): string {
+  const alarm = target.alarm_type ? ALARM_LABELS[target.alarm_type] : 'Event only';
+  const modes = MODES.filter((m) => target.modes.includes(m))
+    .map((m) => MODE_LABELS[m])
+    .join(', ');
+  return `${alarm} · ${modes}`;
 }
 
 // "armed"  — every configured alarm was raised

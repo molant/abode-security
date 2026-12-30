@@ -2,7 +2,7 @@ import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type { HomeAssistant, Account, AbodeAction } from './types';
-import { actionModes, getEntityState, isUnavailableState } from './types';
+import { getEntityState, isUnavailableState, targetSummary } from './types';
 import {
   fetchActions,
   fetchIntegrationConfig,
@@ -27,6 +27,8 @@ export class ActionsTab extends LitElement {
   // Loaded accounts from the panel; null until it has fetched them.
   @property({ attribute: false }) accounts: Account[] | null = null;
   @state() private _actions: AbodeAction[] = [];
+  // Panel filter: an entry id, or null for All.
+  @state() private _filterEntryId: string | null = null;
   @state() private _loading = true;
   @state() private _error: string | null = null;
   @state() private _editingAction: AbodeAction | null = null;
@@ -56,8 +58,20 @@ export class ActionsTab extends LitElement {
 
     .actions-header {
       display: flex;
-      justify-content: flex-end;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
       margin-bottom: 16px;
+    }
+
+    .actions-header .add-button {
+      margin-left: auto;
+    }
+
+    .filter-empty {
+      padding: 24px;
+      text-align: center;
+      color: var(--secondary-text-color);
     }
 
     .add-button {
@@ -127,19 +141,56 @@ export class ActionsTab extends LitElement {
       align-items: center;
     }
 
-    .modes-list {
+    .triggers {
       display: flex;
-      gap: 4px;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
     }
 
-    .mode-chip {
-      padding: 2px 8px;
-      background: var(--primary-color, #03a9f4);
-      color: white;
-      border-radius: 12px;
-      font-size: 11px;
-      font-weight: 500;
-      text-transform: uppercase;
+    .trigger-chip {
+      padding: 4px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      background: rgba(3, 169, 244, 0.12);
+      color: var(--primary-text-color);
+    }
+
+    .trigger-chip.unknown {
+      background: rgba(255, 152, 0, 0.15);
+      color: var(--warning-color, #e65100);
+    }
+
+    .panel-filter {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      color: var(--secondary-text-color);
+    }
+
+    .panel-filter button {
+      min-height: 44px;
+      padding: 0 16px;
+      border-radius: 999px;
+      border: 1px solid var(--divider-color, #cfd8dc);
+      background: var(--card-background-color, #fff);
+      color: var(--primary-text-color);
+      font: inherit;
+      cursor: pointer;
+    }
+
+    .panel-filter button[aria-pressed='true'] {
+      border-color: var(--primary-color, #03a9f4);
+      background: rgba(3, 169, 244, 0.12);
+    }
+
+    .panel-filter button:focus-visible {
+      outline: 2px solid var(--primary-color, #03a9f4);
+      outline-offset: 2px;
     }
 
     /* Warning chip surfaced when a saved action references an entity
@@ -577,7 +628,8 @@ export class ActionsTab extends LitElement {
   }
 
   render() {
-    if (this._loading) {
+    // Chips name each target's account, so wait for the accounts too.
+    if (this._loading || this.accounts === null) {
       return html`<div class="loading">Loading actions...</div>`;
     }
 
@@ -586,6 +638,10 @@ export class ActionsTab extends LitElement {
     }
 
     const recentTriggers = this._getRecentTriggers();
+    const filter = this._activeFilter();
+    const shown = filter
+      ? this._actions.filter((a) => a.targets.some((t) => t.config_entry_id === filter))
+      : this._actions;
 
     return html`
       ${this._operationError
@@ -604,6 +660,7 @@ export class ActionsTab extends LitElement {
         : ''}
 
       <div class="actions-header">
+        ${this._renderPanelFilter()}
         <button class="add-button" @click=${this._addAction} aria-label="Add new action">
           <ha-icon icon="mdi:plus"></ha-icon>
           Add Action
@@ -621,15 +678,17 @@ export class ActionsTab extends LitElement {
               </button>
             </div>
           `
-        : html`
-            <div class="actions-list" role="list">
-              ${repeat(
-                this._actions,
-                (action) => action.id,
-                (action) => this._renderActionRow(action),
-              )}
-            </div>
-          `}
+        : shown.length === 0
+          ? html`<div class="filter-empty">No actions trigger this panel.</div>`
+          : html`
+              <div class="actions-list" role="list">
+                ${repeat(
+                  shown,
+                  (action) => action.id,
+                  (action) => this._renderActionRow(action),
+                )}
+              </div>
+            `}
 
       <div class="recent-triggers">
         <h3>Recent Triggers</h3>
@@ -661,6 +720,37 @@ export class ActionsTab extends LitElement {
         : ''}
       ${this._confirm?.kind === 'delete' ? this._renderDeleteDialog() : ''}
       ${this._confirm?.kind === 'test' ? this._renderTestDialog() : ''}
+    `;
+  }
+
+  // The chosen account, while it is still listed: the panel element outlives
+  // a visit, and an account removed meanwhile would leave a filter with no
+  // button to clear it.
+  private _activeFilter(): string | null {
+    const id = this._filterEntryId;
+    if (!id || (this.accounts ?? []).length < 2) return null;
+    return this.accounts!.some((a) => a.config_entry_id === id) ? id : null;
+  }
+
+  // Hidden with one account: there is nothing to filter.
+  private _renderPanelFilter() {
+    const accounts = this.accounts ?? [];
+    if (accounts.length < 2) return '';
+    const active = this._activeFilter();
+    const chip = (entryId: string | null, label: string) => html`
+      <button
+        type="button"
+        aria-pressed=${active === entryId ? 'true' : 'false'}
+        @click=${() => (this._filterEntryId = entryId)}
+      >
+        ${label}
+      </button>
+    `;
+    return html`
+      <div class="panel-filter" role="group" aria-label="Filter by panel">
+        <span>Panel:</span>
+        ${chip(null, 'All')} ${accounts.map((a) => chip(a.config_entry_id, a.title))}
+      </div>
     `;
   }
 
@@ -713,9 +803,16 @@ export class ActionsTab extends LitElement {
         <div class="action-info">
           <div class="action-name">${action.name}</div>
           <div class="action-meta">
-            <div class="modes-list">
-              ${actionModes(action).map((mode) => html`<span class="mode-chip">${mode}</span>`)}
-            </div>
+            <ul class="triggers" aria-label="Triggers">
+              ${action.targets.map((target) => {
+                const account = this.accounts?.find(
+                  (a) => a.config_entry_id === target.config_entry_id,
+                );
+                return html`<li class="trigger-chip ${account ? '' : 'unknown'}">
+                  ${account?.title ?? 'Unknown account'} · ${targetSummary(target)}
+                </li>`;
+              })}
+            </ul>
             ${unavailableCount > 0
               ? html`
                   <span
