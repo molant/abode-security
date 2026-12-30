@@ -419,7 +419,9 @@ class ActionTriggerCoordinator:
             )
 
         outcome = _alarm_outcome(alarms_triggered, alarms_failed)
-        await self._action_manager.async_record_trigger(action.id, outcome)
+        await self._action_manager.async_record_trigger(
+            action.id, outcome, [result.as_event() for result in results]
+        )
 
         if alarms_failed:
             action_repair.async_raise_alarm_failed_issue(

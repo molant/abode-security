@@ -2118,7 +2118,7 @@ class TestPerTargetGating:
         self, hass, switch_calls
     ) -> None:
         events = async_capture_events(hass, "abode_security.action_triggered")
-        await self._create(
+        action = await self._create(
             hass,
             target("entry-a", "PANIC", ["away"]),
             target("entry-b", "PANIC", ["home"]),
@@ -2136,6 +2136,9 @@ class TestPerTargetGating:
             _target_result("entry-b", PANEL_B, "standby", "PANIC", "skipped"),
         ]
         assert data["mode"] == "away"
+        stored = await _get_manager(hass).async_get(action.id)
+        assert stored is not None
+        assert stored.last_targets == data["targets"]
 
     @pytest.mark.usefixtures("coordinator")
     async def test_both_panels_match(self, hass, switch_calls) -> None:

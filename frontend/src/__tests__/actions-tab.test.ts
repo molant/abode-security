@@ -485,6 +485,46 @@ describe('ActionsTab', () => {
       expect(triggerItems?.length).to.equal(1);
       expect(el.shadowRoot?.textContent).to.include('Recent Action');
     });
+
+    async function resultChips(last_targets: AbodeAction['last_targets']) {
+      const el = await fixture<ActionsTab>(html`
+        <abode-actions-tab .accounts=${twoAccounts} .hass=${createMockHass()}></abode-actions-tab>
+      `);
+      await setState(el, {
+        _actions: [createMockAction({ last_triggered: new Date().toISOString(), last_targets })],
+        _loading: false,
+      } as Partial<ActionsTab>);
+      const chips = el.shadowRoot!.querySelectorAll('.trigger-item .trigger-chip');
+      return [...chips].map((chip) => ({
+        text: chip.textContent!.replace(/\s+/g, ' ').trim(),
+        classes: chip.className,
+      }));
+    }
+
+    it('shows what each panel did', async () => {
+      const chips = await resultChips([
+        { config_entry_id: 'entry-2', mode: 'away', alarm_type: 'PANIC', outcome: 'armed' },
+        { config_entry_id: 'entry-1', mode: 'home', alarm_type: 'PANIC', outcome: 'skipped' },
+        { config_entry_id: 'entry-1', mode: 'home', alarm_type: 'MEDICAL', outcome: 'failed' },
+        { config_entry_id: 'entry-1', mode: 'home', alarm_type: null, outcome: 'event_only' },
+        { config_entry_id: 'gone', mode: null, alarm_type: null, outcome: 'skipped' },
+      ]);
+
+      expect(chips.map((c) => c.text)).to.deep.equal([
+        'Garage · Panic',
+        'Home · Panic skipped: in Home',
+        'Home · Medical failed',
+        'Home · Event only',
+        'Unknown account · Event only skipped: panel mode unknown',
+      ]);
+      expect(chips[1].classes).to.include('skipped');
+      expect(chips[2].classes).to.include('failed');
+    });
+
+    it('shows only the name for actions that last fired before results were stored', async () => {
+      expect(await resultChips(undefined)).to.deep.equal([]);
+      expect(await resultChips(null)).to.deep.equal([]);
+    });
   });
 
   describe('accessibility', () => {
