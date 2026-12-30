@@ -1,8 +1,9 @@
 {
   "config": {
     "abort": {
+      "already_configured": "[%key:common::config_flow::abort::already_configured_account%]",
       "reauth_successful": "[%key:common::config_flow::abort::reauth_successful%]",
-      "reauth_wrong_account": "The username does not match the existing entry. Remove the integration and re-add it to use a different Abode account."
+      "reauth_wrong_account": "The username does not match this entry. To use a different Abode account, add it as a new entry."
     },
     "error": {
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",

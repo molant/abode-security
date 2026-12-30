@@ -4,15 +4,18 @@ from http import HTTPStatus
 from unittest.mock import patch
 
 import pytest
-from homeassistant.config_entries import SOURCE_USER
+from aiohttp import CookieJar
+from homeassistant.config_entries import SOURCE_USER, ConfigFlowResult
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from requests.exceptions import ConnectTimeout
+from yarl import URL
 
 from custom_components.abode_security.abode.exceptions import (
     AuthenticationException as AbodeAuthenticationException,
 )
+from custom_components.abode_security.abode.helpers import urls
 from custom_components.abode_security.abode.helpers.errors import MFA_CODE_REQUIRED
 from custom_components.abode_security.const import (
     CONF_DEBUG_LOGGING,
@@ -22,31 +25,68 @@ from custom_components.abode_security.const import (
     CONF_SNAPSHOT_RETENTION_DAYS,
     DOMAIN,
 )
+from custom_components.abode_security.cookie_store import CookieStore
 from tests.common import MockConfigEntry
 
 pytestmark = pytest.mark.usefixtures("mock_setup_entry")
 
 
-async def test_one_config_allowed(hass: HomeAssistant) -> None:
-    """Test that only one Abode Security configuration is allowed.
+async def _add_account(hass: HomeAssistant, username: str) -> ConfigFlowResult:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    with patch("custom_components.abode_security.abode.client.Client"):
+        return await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            user_input={CONF_USERNAME: username, CONF_PASSWORD: "password"},
+        )
 
-    The framework must abort before any login attempt, until per-account
-    scoping is complete (#325).
-    """
+
+async def test_second_account_creates_an_entry(hass: HomeAssistant) -> None:
+    """A different Abode login is a second account (#325)."""
     MockConfigEntry(
         domain=DOMAIN,
-        data={CONF_USERNAME: "user@email.com", CONF_PASSWORD: "password"},
+        unique_id="test@example.com",
+        data={CONF_USERNAME: "test@example.com", CONF_PASSWORD: "password"},
     ).add_to_hass(hass)
 
-    with patch("custom_components.abode_security.abode.client.Client") as mock_client:
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN, context={"source": SOURCE_USER}
+    result = await _add_account(hass, "test2@example.com")
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "test2@example.com"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 2
+
+
+async def test_same_account_in_another_spelling_aborts(hass: HomeAssistant) -> None:
+    MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="test@example.com",
+        data={CONF_USERNAME: "test@example.com", CONF_PASSWORD: "password"},
+    ).add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    with patch("custom_components.abode_security.abode.client.Client") as client:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            user_input={CONF_USERNAME: " Test@Example.com", CONF_PASSWORD: "pw"},
         )
 
     assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "single_instance_allowed"
-    # No login should be attempted — manifest's single_config_entry contract.
-    mock_client.assert_not_called()
+    assert result["reason"] == "already_configured"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+    client.assert_not_called()
+
+
+async def test_new_entry_keeps_the_username_as_typed(hass: HomeAssistant) -> None:
+    """Only the unique_id is normalised; Abode may care about case at login."""
+    result = await _add_account(hass, "Test@Example.com")
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "test@example.com"
+    assert result["data"][CONF_USERNAME] == "Test@Example.com"
+    assert result["title"] == "Test@Example.com"
 
 
 async def test_user_flow(hass: HomeAssistant) -> None:
@@ -231,6 +271,93 @@ async def test_step_reauth_username_change_aborts(hass: HomeAssistant) -> None:
     assert entries[0].unique_id == "alice@example.com"
     assert entries[0].data[CONF_USERNAME] == "alice@example.com"
     assert entries[0].data[CONF_PASSWORD] == "password"
+
+
+async def test_reauth_matches_a_mixed_case_unique_id(hass: HomeAssistant) -> None:
+    """An entry whose id kept its case (a migration clash) can still reauth."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="Test@Example.com",
+        data={CONF_USERNAME: "Test@Example.com", CONF_PASSWORD: "password"},
+        minor_version=2,
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reauth_flow(hass)
+    with patch("custom_components.abode_security.abode.client.Client"):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            user_input={
+                CONF_USERNAME: "test@example.com",
+                CONF_PASSWORD: "new_password",
+            },
+        )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.unique_id == "Test@Example.com"
+    assert entry.data[CONF_USERNAME] == "Test@Example.com"
+    assert entry.data[CONF_PASSWORD] == "new_password"
+
+
+async def test_reauth_without_a_unique_id_matches_the_username(
+    hass: HomeAssistant,
+) -> None:
+    """A clashing legacy entry keeps no unique_id; it must still reauth."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=None,
+        data={CONF_USERNAME: "Test@Example.com", CONF_PASSWORD: "password"},
+        minor_version=2,
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_reauth_flow(hass)
+    with patch("custom_components.abode_security.abode.client.Client"):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            user_input={
+                CONF_USERNAME: "test@example.com",
+                CONF_PASSWORD: "new_password",
+            },
+        )
+
+    assert result["reason"] == "reauth_successful"
+    assert entry.unique_id is None
+    assert entry.data[CONF_PASSWORD] == "new_password"
+
+
+async def test_reauth_in_another_spelling_uses_the_entry_cookies(
+    hass: HomeAssistant,
+) -> None:
+    """Setup and removal key the cookie file on the stored username."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="test@example.com",
+        data={CONF_USERNAME: "Test@Example.com", CONF_PASSWORD: "password"},
+        minor_version=2,
+    )
+    entry.add_to_hass(hass)
+    jar = CookieJar()
+    jar.update_cookies({"uuid": "device"}, URL(urls.BASE))
+    await CookieStore(hass, "Test@Example.com").async_save(jar)
+
+    result = await entry.start_reauth_flow(hass)
+    with patch("custom_components.abode_security.abode.client.Client") as client:
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            user_input={
+                CONF_USERNAME: " test@example.com ",
+                CONF_PASSWORD: "new_password",
+            },
+        )
+
+    assert result["reason"] == "reauth_successful"
+    login_jar = client.call_args.kwargs["cookie_jar"]
+    assert login_jar.filter_cookies(URL(urls.BASE))["uuid"].value == "device"
+    saved = await CookieStore(hass, "Test@Example.com").async_load()
+    assert saved.filter_cookies(URL(urls.BASE))["uuid"].value == "device"
+    assert await CookieStore(hass, " test@example.com ")._store.async_load() is None
 
 
 async def test_user_flow_cleanup_on_success(hass: HomeAssistant) -> None:

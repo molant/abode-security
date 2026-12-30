@@ -73,6 +73,11 @@ def setup_options(options: Mapping[str, Any], data: Mapping[str, Any]) -> SetupO
     )
 
 
+def normalize_username(username: str) -> str:
+    """Return the config entry unique_id for an Abode login."""
+    return username.strip().lower()
+
+
 def loaded_abode_entries(hass: HomeAssistant) -> list[ConfigEntry]:
     """Return every abode_security entry whose state is LOADED."""
     entries: list[ConfigEntry] = hass.config_entries.async_loaded_entries(DOMAIN)

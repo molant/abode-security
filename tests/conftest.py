@@ -307,11 +307,7 @@ async def abode_with_mock_server(
 async def two_mock_accounts(
     hass: HomeAssistant, mock_server_client: dict[str, str]
 ) -> AsyncGenerator[tuple[MockConfigEntry, MockConfigEntry]]:
-    """Set up one config entry per mock account and yield both, account 1 first.
-
-    `single_config_entry` only aborts config flows, so two entries added
-    directly both load.
-    """
+    """Set up one config entry per mock account and yield both, account 1 first."""
     import importlib
 
     from homeassistant.config_entries import ConfigEntryState
